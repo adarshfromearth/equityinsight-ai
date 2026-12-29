@@ -1121,7 +1121,6 @@ def executive_thesis(data, swot=None):
     color = {"BUY": THEME["emerald"], "SELL": THEME["rose"]}.get(stance, THEME["text"])
     cache = st.session_state.setdefault("executive_theses", {})
     key = (ticker, stance)
-    original = thesis["thesis_lines"]
     # A rate override or quote refresh may change the numbers without changing stance.
     facts = thesis_facts(ticker, thesis, data["canonical_metrics"])
     fingerprint = hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
@@ -1140,8 +1139,7 @@ def executive_thesis(data, swot=None):
         with st.spinner("Sharpening thesis..."):
             result = polish_executive_thesis(ticker, thesis, data["canonical_metrics"])
             cache[key] = dict(result, pitch_inputs=fingerprint)
-    lines = [result["text"]] if result and result["source"] == "ai" else original
-    text = "".join(f'<p style="margin:0 0 8px">{escape(line)}</p>' for line in lines)
+    text = escape(result["text"] if result and result["source"] == "ai" else thesis["thesis_text"])
     badge = ""
     if result and result["source"] == "ai":
         action.empty()
@@ -1156,7 +1154,7 @@ def executive_thesis(data, swot=None):
             <small style="color:{valuation_badge['color']}">{valuation_badge['label']}</small>
             <small style="color:{THEME['muted']}">{thesis['conviction_label']}</small>
           </div>
-          {text}
+          <p style="margin:0">{text}</p>
           <div style="margin-top:8px;color:{THEME['muted']};font-size:12px;line-height:16px">
             {badge}Model-based research view derived from app metrics · Not personalized investment advice
           </div>
@@ -2859,8 +2857,8 @@ def render_section(section, symbol, analyst, qp_from):
     with st.spinner("Loading custom peers..." if custom_peers else f"Loading {symbol} research…"):
         request = (symbol, ",".join(custom_peers))
         payload = snapshot(*request)
-        if payload.get("peers_retry_at") and time.time() >= payload["peers_retry_at"]:
-            # A failed peer fetch should not stay on screen for the full hour.
+        if payload.get("retry_at") and time.time() >= payload["retry_at"]:
+            # A failed quote or peer fetch should not stay on screen for the full hour.
             snapshot.clear(*request)
             payload = snapshot(*request)
         data = normalize_stock_payload(payload)
@@ -2878,7 +2876,12 @@ def render_section(section, symbol, analyst, qp_from):
         # The tabs are drawn before the data loads. Redraw them once the security type is known.
         st.session_state[fund_key] = fund
         st.rerun()
-    if data.get("peer_confidence") == "unavailable":
+    if data.get("quote_unavailable"):
+        st.info("Quote data temporarily unavailable. Yahoo Finance is not returning full company details right now, so fair "
+                "value, peers and some checks are on hold. Reported financials are unaffected. Try again in a few minutes.")
+    elif data.get("quote_saved"):
+        st.caption("Yahoo Finance is not returning fresh company details, so some figures come from an earlier load today.")
+    if data.get("peer_confidence") == "unavailable" and not data.get("quote_unavailable"):
         # The headline estimate appears in every section, so the gap must too.
         st.warning(data["peer_note"])
     with st.spinner(f"Loading {symbol} research…"):

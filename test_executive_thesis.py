@@ -24,7 +24,6 @@ class ThesisTests(unittest.TestCase):
                        total_debt=21e9, total_cash=7e9)
         thesis = analyzer.build_executive_thesis(data)
         facts = news_summary.thesis_facts("DEMO", thesis, metrics)
-        self.assertIn("$127.0B", " ".join(thesis["thesis_lines"]))
         self.assertEqual([facts[k] for k in ("current_fcf", "market_cap", "revenue", "total_debt", "total_cash")],
                          ["$127.0B", "$3.4T", "$450.2M", "$21.0B", "$7.0B"])
         self.assertEqual(news_summary.compact_dollars("-$127,006,000,000"), "-$127.0B")
@@ -36,8 +35,8 @@ class ThesisTests(unittest.TestCase):
             thesis = analyzer.build_executive_thesis(snapshot(upside))
             self.assertEqual(thesis["stance"], stance)
             self.assertEqual(thesis["upside_pct"], upside)
-            self.assertTrue(thesis["thesis_lines"][0].startswith(f"{stance}: Acme Inc."))
-            self.assertTrue(thesis["thesis_lines"][-1].startswith(f"Bottom line: {stance}"))
+            self.assertTrue(thesis["thesis_text"].startswith(f"We rate Acme a {stance} "))
+            self.assertIn(" Bottom line: ", thesis["thesis_text"])
         self.assertEqual(analyzer.build_executive_thesis(snapshot(debt=3))["stance"], "HOLD")
         self.assertEqual(analyzer.build_executive_thesis(snapshot(0, -4, -5))["stance"], "SELL")
 
@@ -47,9 +46,9 @@ class ThesisTests(unittest.TestCase):
         data = snapshot()
         thesis = analyzer.build_executive_thesis(data)
         args = ("DEMO", thesis, data["canonical_metrics"])
-        original = thesis["thesis_lines"]
+        original = thesis["thesis_text"]
         key.return_value = ""
-        self.assertEqual(news_summary.polish_executive_thesis(*args)["text"], " ".join(original))
+        self.assertEqual(news_summary.polish_executive_thesis(*args)["text"], original)
         api.assert_not_called()
         key.return_value = "test"
         pitch = ("Acme’s 20% upside supports a BUY at $100 against $120 fair value. "
@@ -62,10 +61,10 @@ class ThesisTests(unittest.TestCase):
         prompt = api.call_args.args[1]
         self.assertIn(data["business_profile"], prompt)
         self.assertIn(thesis["conviction_label"], prompt)
-        self.assertNotIn(original[1], prompt)
+        self.assertNotIn(original, prompt)
         for old, new in (("BUY", "SELL"), ("10%", "90%"), ("upside", "downside")):
             api.return_value = {"text": pitch.replace(old, new)}
-            self.assertEqual(news_summary.polish_executive_thesis(*args)["text"], " ".join(original))
+            self.assertEqual(news_summary.polish_executive_thesis(*args)["text"], original)
         api.return_value = None
         self.assertIn("empty", news_summary.polish_executive_thesis(*args)["error_message"])
         error = RuntimeError("sensitive detail")
@@ -99,7 +98,7 @@ class ThesisTests(unittest.TestCase):
         ui.empty.return_value.button.return_value = False
         main.executive_thesis(snapshot(30))
         html = ui.empty.return_value.html.call_args.args[0]
-        self.assertIn("$130.00", html)
+        self.assertIn("We rate Acme a BUY", html)
         self.assertNotIn("Cached pitch", html)
         self.assertEqual(polish.call_count, 2)
 

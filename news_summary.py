@@ -292,10 +292,10 @@ def _pitch_numbers(text):
 
 def polish_executive_thesis(ticker, thesis_data, metrics):
     """Return the entire generated pitch or the entire local fallback."""
-    original = thesis_data["thesis_lines"]
+    original = thesis_data["thesis_text"]
 
     def fallback(message):
-        return dict(text=" ".join(original), source="fallback", error_message=message)
+        return dict(text=original, source="fallback", error_message=message)
 
     try:
         key = gemini_api_key()
@@ -353,7 +353,7 @@ def polish_executive_thesis(ticker, thesis_data, metrics):
             return fallback("The rewrite changed the risk identified in the report.")
         if facts.get("financial_sector") and re.search(r"each sale|equity cushion|absorb some cost increases", text, re.I):
             return fallback("The rewrite used an inappropriate sector comparison.")
-        if text == " ".join(original):
+        if text == original:
             return fallback("Gemini returned the original wording. Please retry.")
         return dict(text=text, source="ai", error_message="")
     except json.JSONDecodeError:

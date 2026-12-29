@@ -7,6 +7,13 @@ PREMIUM = 1.1  # Gaps under 10% are noise.
 PEER_LAG = 3  # Percentage points below the peer median.
 
 
+def skip_industrial(data):
+    """Cash flow and leverage rules do not fit lenders, nor a company whose type is still unconfirmed."""
+    from analyzer import sector_unconfirmed
+
+    return is_financial(data.get("sector"), data.get("industry")) or sector_unconfirmed(data)
+
+
 def is_reit(data):
     return "reit" in str(data.get("industry") or data.get("industryKey") or "").lower()
 
@@ -73,7 +80,7 @@ def _peer_pair(metrics, medians, key):
 
 def fallback_weaknesses(data, metrics, medians, grades, taken=()):
     """Most serious first. `taken` holds leads the primary checks already raised."""
-    financial = is_financial(data.get("sector"), data.get("industry"))
+    financial = skip_industrial(data)
     reit = is_reit(data)
     years = data.get("financials") or []
     row, prior = (list(years[:2]) + [{}, {}])[:2]
@@ -89,7 +96,7 @@ def fallback_weaknesses(data, metrics, medians, grades, taken=()):
         elif capital is not None and capital < 10:
             add("Thin capital ratio", f"Equity funds only {capital:.1f}% of assets, so loan losses reach shareholders quickly.")
 
-    spending = None if reit else capex_intensity(data)
+    spending = None if reit or financial else capex_intensity(data)
     if spending and spending["heavy"]:
         add("Heavy capital spending", f"CapEx takes {spending['share']:.0%} of operating cash flow, holding back free cash flow.")
     if not financial:
@@ -149,7 +156,7 @@ def fallback_weaknesses(data, metrics, medians, grades, taken=()):
     upside = number(metrics.get("upside"))
     if upside is not None and abs(upside) < 10:
         add("Limited valuation cushion", f"Price and fair value are only {abs(upside):.1f}% apart, so the margin of safety is thin.")
-    if not dividend and years:
+    if not dividend and years and not data.get("quote_unavailable"):
         add("No dividend support", "Returns depend on share price gains because the data shows no regular dividend.")
     weakest = min((g for g in grades.values() if g != "N/A"), key="FDCBA".index, default=None)
     if weakest in ("C", "D", "F"):
@@ -173,7 +180,7 @@ _CYCLES = {
 
 def ratio_threats(data, metrics, medians, taken=()):
     """Threats the company's own figures, listing and sector support directly."""
-    financial = is_financial(data.get("sector"), data.get("industry"))
+    financial = skip_industrial(data)
     found = []
 
     def add(lead, detail):
@@ -202,7 +209,7 @@ def ratio_threats(data, metrics, medians, taken=()):
         sales = number(metrics.get("P/S"))
         if not financial and sales and sales >= 5:
             add("Multiple compression", f"At {sales:.1f}x sales without forward profit, a growth miss could hit the shares hard.")
-    spending = None if is_reit(data) else capex_intensity(data)
+    spending = None if is_reit(data) or financial else capex_intensity(data)
     if spending and spending["share"] >= HEAVY_CAPEX and not {"AI execution and costs", "Capacity buildout"} & set(taken):
         add("Investment payoff", f"With CapEx at {spending['share']:.0%} of operating cash flow, weak demand could strand new capacity.")
     if not same_currency(data):
@@ -219,7 +226,7 @@ def market_threats(data, metrics, medians, taken=()):
     """Broader exposures, used only when stronger evidence leaves room."""
     if not _has_market_data(data):
         return []
-    financial = is_financial(data.get("sector"), data.get("industry"))
+    financial = skip_industrial(data)
     found = []
 
     def add(lead, detail):

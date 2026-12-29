@@ -687,9 +687,92 @@ def mapping(value):
     return value if isinstance(value, dict) else {}
 
 
+class QuoteError(RuntimeError):
+    """Yahoo refused or returned an incomplete quote. Worth retrying later."""
+
+
+class QuoteNotFound(LookupError):
+    """Yahoo does not know the symbol. Retrying cannot help."""
+
+
+class _YahooErrors(logging.Handler):
+    """yfinance logs a refused quote and returns a near-empty record. Keep the reason for the calling thread."""
+    seen = threading.local()
+
+    def emit(self, record):
+        self.seen.text = record.getMessage()
+
+
+_YAHOO_LOG = logging.getLogger("yfinance")
+for _handler in [h for h in _YAHOO_LOG.handlers if type(h).__name__ == "_YahooErrors"]:
+    _YAHOO_LOG.removeHandler(_handler)  # Streamlit can reload this module in the same process.
+_YAHOO_LOG.addHandler(_YahooErrors(level=logging.ERROR))
+
+_QUOTE_SLOTS = threading.BoundedSemaphore(2)  # Yahoo throttles bursts, so the whole app shares two slots.
+QUOTE_BACKOFF = (0, 1, 3)  # Seconds before each attempt.
+QUOTE_COOLDOWN = 60
+SAVED_QUOTE_SECONDS = 86400
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def yahoo_quote(symbol):
-    return yf.Ticker(symbol).info
+    """One attempt. A refused or empty response raises, so only real quotes are ever cached."""
+    _YahooErrors.seen.text = ""
+    with _QUOTE_SLOTS:
+        info = mapping(yf.Ticker(symbol).info)
+    problem = getattr(_YahooErrors.seen, "text", "")
+    missing = "404" in problem[:20]
+    named = bool(info.get("longName") or info.get("shortName"))
+    if missing and not named:
+        raise QuoteNotFound(problem)
+    if not named or (problem and not missing):
+        raise QuoteError(problem or "Yahoo returned no company details")
+    return info
+
+
+def yahoo_error(exc):
+    """Short single-line reason that is safe to log."""
+    text = re.sub(r"(crumb=)[^&\s]+", r"\1…", " ".join(str(exc).split()))
+    return f"{type(exc).__name__}: {text[:300]}"
+
+
+@st.cache_resource(show_spinner=False)
+def company_basics():
+    """Name, sector, industry and currencies for large listings. Refreshed by build_company_basics.py."""
+    try:
+        return json.loads(Path(__file__).with_name("company_basics.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        LOG.warning("Saved company details unavailable: %s", exc)
+        return {}
+
+
+def basic_details(symbol):
+    row = company_basics().get(symbol)
+    if not row:
+        return {}
+    keys = ("longName", "sector", "industry", "currency", "financialCurrency")
+    return dict({k: v for k, v in zip(keys, row) if v}, quoteType="EQUITY")
+
+
+CHART_FIELDS = ("currency", "longName", "shortName", "fullExchangeName", "regularMarketPrice", "regularMarketChangePercent",
+                "regularMarketDayHigh", "regularMarketDayLow", "fiftyTwoWeekHigh", "fiftyTwoWeekLow")
+
+
+def chart_quote(symbol):
+    """Price, currency and name from the chart endpoint, which often works while quotes are refused."""
+    try:
+        # The metadata object only looks like a dict, and some of its other keys fetch more data.
+        meta = yf.Ticker(symbol).get_history_metadata()
+        found = {k: v for k in CHART_FIELDS if (v := meta.get(k)) is not None}
+        kind = meta.get("instrumentType")
+    except Exception as exc:
+        LOG.info("Chart details unavailable for %s: %s", symbol, yahoo_error(exc))
+        return {}
+    if found.get("regularMarketPrice"):
+        found["currentPrice"] = found["regularMarketPrice"]
+    if kind:
+        found["quoteType"] = kind
+    return found
 
 
 PENCE = {"GBp", "GBX"}
@@ -713,7 +796,40 @@ def pence_to_pounds(info):
 
 
 def quote(symbol, issues):
-    return pence_to_pounds(mapping(safe(f"{symbol} company profile", lambda: yahoo_quote(symbol), {}, issues)))
+    """Yahoo's quote, or else the last good one, or else basic details marked quote_unavailable."""
+    memory = _last_good()
+    saved, failures, now = memory["quotes"], memory["failures"], time.time()
+    if now - failures.get(symbol, 0) < QUOTE_COOLDOWN:
+        delays = ()  # This symbol just failed. Do not ask again on every rerun.
+    elif any(now - at < QUOTE_COOLDOWN for at in failures.values()):
+        delays = (0,)  # Yahoo is refusing other symbols, so skip the retries.
+    else:
+        delays = QUOTE_BACKOFF
+    for attempt, delay in enumerate(delays, 1):
+        time.sleep(delay)
+        try:
+            info = yahoo_quote(symbol)
+        except QuoteNotFound as exc:
+            LOG.info("Yahoo has no quote for %s (%s)", symbol, yahoo_error(exc))
+            break
+        except Exception as exc:
+            LOG.warning("Yahoo quote for %s did not load (attempt %d of %d), using saved details if needed. %s",
+                        symbol, attempt, len(delays), yahoo_error(exc))
+            failures[symbol] = time.time()
+        else:
+            failures.pop(symbol, None)
+            saved[symbol] = (time.time(), info)
+            return pence_to_pounds(info)
+    issues.append(f"{symbol} quote details unavailable")
+    chart = chart_quote(symbol)
+    at, info = saved.get(symbol, (0, None))
+    if info and now - at < SAVED_QUOTE_SECONDS:
+        # The previous close is from an earlier session, so today's change comes from the chart.
+        kept = {k: v for k, v in info.items() if k not in ("previousClose", "regularMarketPreviousClose",
+                                                           "regularMarketChangePercent")}
+        return pence_to_pounds({**kept, **chart, "quote_saved": True})
+    basics = {**basic_details(symbol), **chart}
+    return pence_to_pounds(dict(basics, quote_unavailable=True))
 
 
 UNSUPPORTED_KINDS = {"CRYPTOCURRENCY": "Cryptocurrencies", "INDEX": "Market indices",
@@ -889,18 +1005,15 @@ def peer_ratio_count(row):
 
 
 def peer_profile(symbol):
-    """Like quote(), but a failed fetch raises instead of looking like an empty company."""
-    profile = pence_to_pounds(mapping(yahoo_quote(symbol)))
-    if not (profile.get("longName") or profile.get("shortName")):
-        raise LookupError(f"No profile for {symbol}")
-    return profile
+    """Like quote(), but makes one attempt and raises on failure, so a peer is never judged on saved details."""
+    return pence_to_pounds(yahoo_quote(symbol))
 
 
 class UnusablePeer(ValueError):
     """The peer loaded, but its figures cannot support a comparison."""
 
 
-@st.cache_data(ttl=3600, max_entries=512, show_spinner=False)
+@st.cache_data(ttl=43200, max_entries=512, show_spinner=False)
 def _peer_record(peer):
     """Reuse validated annual statements for discovery and final rendering."""
     issues = []
@@ -931,8 +1044,8 @@ def _peer_record(peer):
 
 @st.cache_resource(show_spinner=False)
 def _last_good():
-    """Latest successful peer sets and rows. Outlives the timed caches until the app restarts."""
-    return {"sets": {}, "rows": {}}
+    """Latest successful quotes, peer sets and rows. Outlives the timed caches until the app restarts."""
+    return {"sets": {}, "rows": {}, "quotes": {}, "failures": {}}
 
 
 def _load_peer(symbol):
@@ -947,7 +1060,7 @@ def _load_peer(symbol):
     except UnusablePeer as exc:
         return None, f"{symbol} {exc}.", False
     except Exception as exc:
-        LOG.info("Peer %s unavailable: %s", symbol, exc)
+        LOG.warning("Peer %s did not load. %s", symbol, yahoo_error(exc))
         if symbol in saved:
             return saved[symbol], None, True
         return None, f"Could not load data for '{symbol}'.", True
@@ -956,7 +1069,7 @@ def _load_peer(symbol):
 
 
 def _load_peers(symbols):
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         return dict(zip(symbols, pool.map(_load_peer, symbols)))
 
 
@@ -978,7 +1091,7 @@ def resolve_peers_universal(ticker: str) -> dict:
                         fx_to_usd=lambda currency: statement_fx_rate(currency, "USD", []))
 
 
-PEER_RETRY_SECONDS = 120
+RETRY_SECONDS = 120
 
 
 def parse_custom_peers(ticker, text):
@@ -1002,7 +1115,7 @@ def peers_table(symbol, custom, issues):
         try:
             choice = saved[symbol] = resolve_peers_universal(symbol)
         except Exception as exc:
-            LOG.warning("Peer selection unavailable for %s: %s", symbol, exc)
+            LOG.warning("Peer selection for %s will be retried. %s", symbol, yahoo_error(exc))
             status["incomplete"] = True
             choice = saved.get(symbol)
             if choice is None:
@@ -1262,6 +1375,9 @@ def get_stock_data(ticker_symbol, custom_peers="", wacc=.10, terminal_growth=.03
     if not SYMBOL.fullmatch(symbol):
         raise ValueError("Enter a Yahoo Finance ticker such as MSFT, 7203.T, or BRK-B.")
     info, prices, years, history_periods, ownership, targets, news, issues = yahoo_snapshot(symbol)
+    quote_gap = bool(info.get("quote_unavailable") or info.get("quote_saved"))
+    if quote_gap:
+        yahoo_snapshot.clear(symbol)  # Let the next load try Yahoo again.
     fund = fund_label(info)
     unsupported = bool(unsupported_reason({"quoteType": info.get("quoteType"), "price": first(
         number(info.get("currentPrice")), number(info.get("regularMarketPrice")), prices["adjusted_close"])}))
@@ -1375,7 +1491,8 @@ def get_stock_data(ticker_symbol, custom_peers="", wacc=.10, terminal_growth=.03
         "earnings_calendar": calendar,
         "price_action": prices, "peers": peers, "peers_resolved": True, "peer_note": peer_status.get("reason", ""),
         "peer_confidence": peer_status.get("confidence"), "peer_problems": peer_status.get("problems", {}),
-        "peers_retry_at": time.time() + PEER_RETRY_SECONDS if peer_status.get("incomplete") else None,
+        "retry_at": time.time() + RETRY_SECONDS if quote_gap or peer_status.get("incomplete") else None,
+        "quote_unavailable": bool(info.get("quote_unavailable")), "quote_saved": bool(info.get("quote_saved")),
         "sectorKey": info.get("sectorKey"), "filings": sec, "news": news,
         "analyst_targets": targets,
         **ownership, "issues": sorted(set(issues)),

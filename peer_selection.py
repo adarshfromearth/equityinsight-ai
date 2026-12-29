@@ -294,6 +294,8 @@ def select_peers(ticker, info, *, screen, load, fx_to_usd, eligible):
             profiles[symbol] = None
         if not profiles[symbol]:
             failed.append(symbol)
+            if len(failed) >= 3 and not any(profiles.values()):
+                raise PeerFetchError("Yahoo is refusing company profiles")
 
     def primary(symbol):
         profile = profiles.get(symbol)
@@ -308,7 +310,7 @@ def select_peers(ticker, info, *, screen, load, fx_to_usd, eligible):
                 lines.append((abs(math.log(size / cap)) if cap else -size, quote["symbol"], size))
         lines.sort()
         found = []
-        with ThreadPoolExecutor(max_workers=3) as executor:
+        with ThreadPoolExecutor(max_workers=2) as executor:
             for start in range(0, min(len(lines), limit * 2), 8):
                 batch = lines[start:start + 8]
                 list(executor.map(fetch, [symbol for _, symbol, _ in batch]))

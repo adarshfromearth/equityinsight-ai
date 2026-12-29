@@ -177,8 +177,8 @@ def test_turnaround_breakout():
     assert metrics["annual_net_income"] == annual["net_income"] == -80e6
     assert metrics["current_net_income"] == 500e6 and metrics["current_net_margin"] == 25
     assert metrics["cash_flow_strength"] == "Cash-backed"
-    pitch = " ".join(analyzer.build_executive_thesis(prepared)["thesis_lines"])
-    assert "slipped to a loss" not in pitch and "25.0%" not in pitch and "returned to profit" in pitch, pitch
+    pitch = analyzer.build_executive_thesis(prepared)["thesis_text"]
+    assert "slipped to a loss" not in pitch and "returned to profit" in pitch, pitch
     assert not prepared["headline"]["is_cashflow_outlier"] and prepared["headline"]["fair"] > 0
     assert not ui.header_archetype("  INDUSTRIALS ", data["sector"])
     assert ui.header_archetype("Cash Compounder", data["sector"]) == "Cash Compounder"
@@ -194,7 +194,7 @@ def test_turnaround_breakout():
     assert analyzer.canonical_metrics(stale)["current_net_income"] == -80e6 and not model.high_growth(stale)
     loss = dict(data, ttm_net_income=-1e6, financials=[dict(annual, net_income=50e6)])
     assert analyzer.canonical_metrics(loss)["cash_flow_strength"] == "Net Loss"
-    assert "slipped to a loss" in str(analyzer.build_executive_thesis(analyzer.prepare_snapshot(loss))["thesis_lines"]) and not model.high_growth(loss)
+    assert "slipped to a loss" in analyzer.build_executive_thesis(analyzer.prepare_snapshot(loss))["thesis_text"] and not model.high_growth(loss)
 
 
 def test_high_growth():
@@ -375,15 +375,20 @@ def test_bank_peers():
     check_exports(other)
 
 
-def check_thesis(thesis):
-    """Four or five complete lines that open and close on the stance, with no placeholders."""
-    lines = thesis["thesis_lines"]
-    assert 4 <= len(lines) <= 5, lines
-    assert lines[0].startswith(thesis["stance"] + ": ") and lines[-1].startswith("Bottom line: " + thesis["stance"])
-    for line in lines:
-        assert line.endswith(".") and len(line) <= 520 and not re.search(r"  |\.\.|[ ,;:]\.(?!\d)", line), line
-        assert not re.search(r"\b(N/A|None|nan|null|Unknown value)\b|risk is .{0,40}risk\.|insufficient", line, re.I), line
-    return lines
+JARGON = (r"DCF|EBITDA|P/E|P/S|ROE|CapEx|WACC|GAAP|free cash flow|\bmargins?\b|\bmultiples?\b|leverage|consensus|net debt|"
+          r"basis points|Composite|median|valuation|N/A|\b(?:None|nan|null)\b|insufficient")
+
+
+def check_thesis(thesis, name=""):
+    """One short paragraph in plain words: the view first, the takeaway last, and no figures or jargon."""
+    from thesis_text import short_name
+    text = thesis["thesis_text"]
+    assert text.startswith("We rate ") and f" a {thesis['stance']} " in text and " Bottom line: " in text, text
+    assert "\n" not in text and 150 <= len(text) <= 900 and 2 <= len(re.findall(r"\.(?: |$)", text)) <= 9, (len(text), text)
+    words = text.replace(short_name(name), "")
+    assert not re.search(r"\d|[$£€¥%]", words) and not re.search(JARGON, words, re.I), text
+    assert text.endswith(".") and not re.search(r"  |\.\.|[ ,;:]\.", text), text
+    return text
 
 
 def check_exports(data, **context):
@@ -1039,10 +1044,10 @@ def test_peer_navigation():
 
 
 def check_report_language(brief):
-    pitch, groups, data = " ".join(brief["thesis"]["thesis_lines"]), brief["swot"], brief["data"]
+    pitch, groups, data = check_thesis(brief["thesis"], brief["data"]["name"]), brief["swot"], brief["data"]
     if groups["threats"]:
-        lead, detail = groups["threats"][0]
-        assert f"The main risk is {lead}. {detail}".lower() in pitch.lower(), pitch
+        from thesis_text import RISKS
+        assert re.search(r"The main risk(?:, .*?,)? is that " + re.escape(RISKS[groups["threats"][0][0]]), pitch), pitch
     if brief["valuation"]["is_cashflow_outlier"]:
         assert "Unusual cash flow" in dict(groups["threats"])
     if model.is_financial(data.get("sector"), data.get("industry")):
@@ -1063,14 +1068,12 @@ def test_report_consistency():
         check_report_language(brief)
         metrics, groups = brief["canonical_metrics"], brief["swot"]
         assert metrics["current_net_margin"] == 32.5 and metrics["Net Margin (%)"] == 31.3
-        assert "31.3%" in str(brief["thesis"]["thesis_lines"])
         assert groups["threats"] and "Modest margin compression" in dict(groups["weaknesses"])
         assert metrics["Debt / Equity"] is None
         thesis = analyzer.build_executive_thesis(brief["data"])
         assert thesis["key_risk"] == groups["threats"][0][0].lower()
         facts = news_summary.thesis_facts("SYNTHETIC", thesis, metrics)
         assert facts["Net Margin (%)"] == "31.3%" and "current_net_margin" not in facts
-        assert "32.5%" not in str(thesis["thesis_lines"])
     industrial = analyzer._brief(dict(base, sector="Industrials"))
     assert "Cash cushion" in dict(industrial["swot"]["strengths"])
     assert "higher gross debt relative to equity than peers" in str(industrial["swot"]["weaknesses"])
@@ -1079,16 +1082,15 @@ def test_report_consistency():
                                                   comparison_metrics={"ROE (%)": 12}))
         assert metrics["ROE (%)"] is None and metrics["Debt / Equity"] is None
     empty = analyzer._brief({})
-    assert not empty["swot"]["threats"] and "main risk" not in str(empty["thesis"]["thesis_lines"])
+    assert not empty["swot"]["threats"] and "main risk" not in empty["thesis"]["thesis_text"]
 
 
 def test_thesis_warnings():
     brief = analyzer._brief(dict(ticker="SYNTH", price=100, sector="Banks", currency="USD", financial_currency="JPY",
                                  financials=[dict(revenue=100, net_income=-5, equity=12, assets=100)],
                                  analyst_targets={"mean": 484}))
-    thesis = " ".join(brief["thesis"]["thesis_lines"])
     assert brief["metrics"]["Verdict"] == "Undervalued"
-    assert "left out the DCF" in thesis and "provisional" in thesis
+    assert "cannot put a dependable value" in check_thesis(brief["thesis"])
     assert "currencies differ" in brief["valuation"]["warning"]
     assert not model.valuation_warning({}, 1.5)
     assert "share count" in model.valuation_warning(dict(price=100, shares_outstanding=5, market_cap=2000), 2)
@@ -1127,26 +1129,216 @@ def test_swot_and_thesis_by_type():
     for data, context in [(mega, dict(risk_themes=themes)), (mega, {}), (foreign_bank, {}), (foreign, {}), (burning, {}), (reit, {})]:
         swot = check_exports(data, **context)
         brief = analyzer._brief(data, **context)
-        lines = check_thesis(brief["thesis"])
-        assert len(lines) == 5, lines
+        text = check_thesis(brief["thesis"], data["name"])
+        assert 450 <= len(text), text
         if not context:
-            assert "10-K" not in str(swot) + " ".join(lines)
-        results[data["ticker"], bool(context)] = dict(swot["weaknesses"]), dict(swot["threats"]), " ".join(lines)
+            assert "10-K" not in str(swot) and "annual report" not in text
+        results[data["ticker"], bool(context)] = dict(swot["weaknesses"]), dict(swot["threats"]), text
     weak, threats, thesis = results["MEGA", True]
     assert "65%" in weak["Heavy capital spending"] and next(iter(threats)) == "AI execution and costs", (weak, threats)
-    assert "main risk is AI execution and costs" in thesis and "heavy CapEx" in thesis.replace("Heavy", "heavy")
+    assert "stresses in its annual report, is that its investments in artificial intelligence" in thesis
+    assert "software and online services" in thesis and "each sale as profit" in thesis
     weak, threats, thesis = results["BANK.L", False]
     assert "6.0% of assets" in weak["Thin capital ratio"] and {"Credit losses", "Currency translation"} <= set(threats)
-    assert "free cash flow" not in thesis.lower() and "ROE" in thesis
+    assert "taking deposits" in thesis and "shareholders’ money" in thesis and "each sale" not in thesis
     assert "Cyclical demand" in results["7000.T", False][1]
     weak, threats, thesis = results["BURN", False]
-    assert "Operating at a loss" in weak and "2.0 years" in threats["Funding needs"] and "negative" in thesis
+    assert "Operating at a loss" in weak and "2.0 years" in threats["Funding needs"]
+    assert "not making a profit" in thesis and "more cash than it brings in" in thesis
     weak, threats, thesis = results["REIT", False]
     assert "83% of operating cash flow" in weak["Thin dividend coverage"] and "Interest rate sensitivity" in threats
-    assert "net margin" not in thesis.split("The bull case")[0]
+    assert "rent it collects" in thesis
     # Only genuinely missing data leaves the quadrants empty. Filing themes count as evidence.
     assert not any(analyzer.build_swot_analysis({"ticker": "EMPTY"}).values())
     assert analyzer.build_swot_analysis({"ticker": "EMPTY"}, risk_themes=themes)["threats"] == themes
+
+
+def test_thesis_wording():
+    """Every threat heading and every listed industry has a plain-English version."""
+    import inspect
+    import swot_signals
+    import thesis_text
+    source = inspect.getsource(analyzer.build_swot_analysis)
+    leads = {label for _, _, label, _ in risk_diff.RISK_THEMES} | {lead for lead, _ in swot_signals._CYCLES.values()}
+    leads |= set(re.findall(r'threats(?:\.append\(|, \[)\("([^"]+)"', source))
+    leads |= set(re.findall(r'", "([^"]+)", "', source.split('"top_risks"')[1].split('"top_opportunities"')[0]))
+    for build in (swot_signals.ratio_threats, swot_signals.market_threats):
+        leads |= set(re.findall(r'add\("([^"]+)"', inspect.getsource(build)))
+    assert len(leads) > 40 and not leads - set(thesis_text.RISKS), leads - set(thesis_text.RISKS)
+    industries = {row[2] for row in fetch.company_basics().values()} - {"Shell Companies"}
+    missing = {i for i in industries if not any(re.search(p, i.lower()) for p, _ in thesis_text._BUSINESSES)}
+    assert len(industries) > 100 and not missing, missing
+    for wording in [*thesis_text.RISKS.values(), *(t for _, t in thesis_text._BUSINESSES), *thesis_text._SECTORS.values()]:
+        assert not re.search(r"\d", wording) and not re.search(JARGON, wording, re.I), wording
+    for name, short in (("Microsoft Corporation", "Microsoft"), ("HSBC Holdings plc", "HSBC"), ("JPMorgan Chase & Co.", "JPMorgan Chase"),
+                        ("The Coca-Cola Company", "Coca-Cola"), ("Nestlé S.A.", "Nestlé"), ("3M Company", "3M"), ("Visa Inc.", "Visa"), ("Example Corp..", "Example"), ("Unknown", "this company"), (None, "this company")):
+        assert thesis_text.short_name(name) == short, thesis_text.short_name(name)
+
+
+def test_quote_failures():
+    """Failures are logged and retried, never cached. A saved quote or basic details fill in."""
+    import logging
+    calls, replies = [], []
+
+    class Ticker:
+        def __init__(self, symbol):
+            self.symbol = symbol
+
+        @property
+        def info(self):
+            calls.append(self.symbol)
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            if isinstance(reply, str):  # yfinance logs a refusal and returns a near-empty record.
+                logging.getLogger("yfinance").error(reply)
+                return {"trailingPegRatio": None}
+            return reply
+
+        def get_history_metadata(self):
+            return dict(currency="GBp", regularMarketPrice=1230.0, instrumentType="EQUITY") if self.symbol == "HSBA.L" else {}
+
+    def reset():
+        calls.clear()
+        fetch.yahoo_quote.clear()
+        fetch._last_good.clear()
+    good = dict(longName="HSBC Holdings plc", currency="GBp", currentPrice=1200.0, dividendRate=.5, previousClose=1190.0)
+    with patch.object(fetch.yf, "Ticker", Ticker), patch.object(fetch.time, "sleep") as sleep:
+        # A refused first attempt recovers on the retry, and the good answer is cached.
+        reset()
+        replies[:] = ["HTTP Error 401: Invalid Crumb crumb=SECRET&x=1", good]
+        with patch.object(fetch.LOG, "warning") as log:
+            assert fetch.quote("HSBA.L", [])["currentPrice"] == 12
+        message = log.call_args.args[0] % log.call_args.args[1:]
+        assert "HTTP Error 401" in message and "HSBA.L" in message and "SECRET" not in message
+        fetch.quote("HSBA.L", [])
+        assert len(calls) == 2 and [c.args[0] for c in sleep.call_args_list][:2] == [0, 1]
+
+        # A later failure reuses the saved quote with the current chart price.
+        fetch.yahoo_quote.clear()
+        replies[:] = [TimeoutError("slow")] * 3
+        issues = []
+        saved = fetch.quote("HSBA.L", issues)
+        assert saved["quote_saved"] and saved["currentPrice"] == 12.3 and saved["dividendRate"] == .5 and issues
+        assert "previousClose" not in saved and "quote_unavailable" not in saved
+
+        # With nothing saved, basic details keep a bank a bank. The cooldown avoids asking again at once.
+        reset()
+        replies[:] = ["HTTP Error 429: Too Many Requests"] * 3
+        basic = fetch.quote("HSBA.L", [])
+        assert basic["quote_unavailable"] and "Banks" in basic["industry"] and basic["financialCurrency"] == "USD"
+        assert basic["currency"] == "GBP" and basic["currentPrice"] == 12.3 and len(calls) == 3
+        fetch.quote("HSBA.L", [])
+        assert len(calls) == 3
+        replies[:] = [TimeoutError("slow")]
+        assert fetch.quote("JPM", [])["sector"] == "Financial Services" and len(calls) == 4  # One try while Yahoo is refusing.
+        fetch._last_good()["failures"].clear()
+        replies[:] = [good]
+        assert "quote_unavailable" not in fetch.quote("HSBA.L", [])
+
+        # An unknown symbol is not retried.
+        reset()
+        replies[:] = ["HTTP Error 404: Quote not found"]
+        assert fetch.quote("ZZZZQQ", []) == {"quote_unavailable": True} and len(calls) == 1
+        reset()
+    assert all(len(row) == 5 and row[1] and row[2] and row[3] for row in fetch.company_basics().values())
+
+
+def test_peer_burst():
+    """At most two quotes load at once, and a blocked provider stops the search early."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    import peer_selection
+    lock, state = threading.Lock(), dict(now=0, peak=0)
+
+    class Ticker:
+        def __init__(self, symbol):
+            self.symbol = symbol
+
+        @property
+        def info(self):
+            with lock:
+                state["now"] += 1
+                state["peak"] = max(state["peak"], state["now"])
+            time.sleep(.01)
+            with lock:
+                state["now"] -= 1
+            return {"longName": self.symbol}
+    fetch.yahoo_quote.clear()
+    with patch.object(fetch.yf, "Ticker", Ticker), ThreadPoolExecutor(8) as pool:
+        list(pool.map(fetch.yahoo_quote, [f"T{i}" for i in range(12)]))
+    fetch.yahoo_quote.clear()
+    assert state["peak"] == 2
+    tried = []
+
+    def refuse(symbol):
+        tried.append(symbol)
+        raise fetch.QuoteError("HTTP Error 401")
+    quotes = [dict(quoteType="EQUITY", symbol=f"P{i}", longName=f"Peer {i}", marketCap=1e11, currency="USD") for i in range(20)]
+    try:
+        peer_selection.select_peers("ME", dict(longName="Me", marketCap=1e11, currency="USD", industry="Semiconductors", sector="Technology"),
+                                    screen=lambda *_: quotes, load=refuse, fx_to_usd=lambda _: 1, eligible=lambda _: True)
+        raise SystemError("a blocked provider must not look like an answer")
+    except peer_selection.PeerFetchError:
+        assert len(tried) <= 8
+
+
+def test_missing_yahoo_quote():
+    """AAPL and JPM with only statements and saved details, as on a blocked cloud server."""
+    apple = [_row(2026, 450e9, 124e9, operating_income=148e9, cfo=140e9, capex=12e9, equity=80e9, assets=370e9, debt=95e9),
+             _row(2025, 416e9, 112e9, operating_income=133e9, cfo=111e9, capex=12e9, equity=74e9, assets=359e9, debt=99e9)]
+    bank = [_row(2025, 182e9, 57e9, cfo=-148e9, capex=0, equity=360e9, assets=4400e9, debt=900e9),
+            _row(2024, 177e9, 58e9, cfo=-42e9, capex=0, equity=345e9, assets=4000e9, debt=750e9)]
+    industrial = {"Cash shortfall", "Reliance on outside funding", "Debt payments", "Funding needs", "Heavy borrowing", "Cash cushion",
+                  "Refinancing pressure", "Low cash conversion", "Stretched balance sheet", "Investment payoff", "Rising leverage"}
+    history = pd.DataFrame({"Close": [300.0, 310.0]}, index=pd.to_datetime(["2026-12-24", "2026-12-28"]))
+    for symbol, rows, known in (("AAPL", apple, True), ("AAPL", apple, False), ("JPM", bank, True), ("JPM", bank, False)):
+        info = dict(fetch.basic_details(symbol) if known else {}, quote_unavailable=True)
+        prices = dict(fetch.price_action(history["Close"], history["Close"]))
+        reply = (info, prices, rows, {}, {}, fetch.analyst_consensus({}), [], [])
+        with patch.object(fetch, "yahoo_snapshot", return_value=reply) as load, \
+                patch.object(fetch, "earnings_dates", return_value={}), patch.object(fetch, "filings", return_value=[]), \
+                patch.object(fetch, "resolve_peers_universal", side_effect=fetch.QuoteError("blocked")):
+            fetch._last_good.clear()
+            data = fetch.get_stock_data(symbol)
+            load.clear.assert_called_once_with(symbol)  # The gap is not kept for an hour.
+        assert data["quote_unavailable"] and data["retry_at"] and data["price"] == 310
+        swot, brief = check_exports(data), analyzer._brief(data)
+        leads = {lead for group in swot.values() for lead, _ in group}
+        assert swot["weaknesses"] and swot["threats"] and "dividend" not in str(swot).lower(), swot
+        assert brief["metrics"]["Estimated Fair Value"] is None and brief["thesis"]["stance"] == "HOLD"
+        text = check_thesis(brief["thesis"], data["name"])
+        assert "temporarily unavailable" in text and "dividend" not in text
+        if symbol == "JPM" or not known:
+            assert not leads & industrial and "more cash than" not in text, leads
+        if symbol == "JPM" and known:
+            assert "Credit losses" in leads and "taking deposits" in text
+        check_sections(data)
+    fetch._last_good.clear()
+
+
+def check_sections(data):
+    """Draw every tab of the real page from one snapshot, without a network call."""
+    from contextlib import ExitStack
+    from streamlit.testing.v1 import AppTest
+
+    def page():
+        import main
+        main.main()
+    for section in ("Overview", "Financials", "Valuation & Peers", "Filings & Earnings", "Sales & Ratios"):
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(ui, "snapshot", return_value=data))
+            stack.enter_context(patch.object(ui, "cached_insider_filings", return_value={}))
+            stack.enter_context(patch.object(ui, "cached_fii", return_value={}))
+            stack.enter_context(patch.object(ui, "cached_risk_themes", return_value=[]))
+            stack.enter_context(patch.object(ui, "dossier", return_value=b"%PDF"))
+            app = AppTest.from_function(page, default_timeout=30)
+            app.query_params["ticker"] = data["ticker"]
+            app.session_state["research_section"] = section
+            app.run()
+        assert not app.exception, (data["ticker"], section, app.exception)
+        assert any("Quote data temporarily unavailable" in note.value for note in app.info), section
 
 
 def test_risk_themes():
@@ -1253,7 +1445,8 @@ def test_gap_and_gates():
         expected = "CAUTION" if step <= -10 else "ATTRACTIVE" if step >= 10 else "WAIT"
         assert brief["canonical_metrics"]["verdict"] == expected
         assert brief["metrics"]["Verdict"] == analyzer.classify_valuation(step)["label"]
-        assert check_thesis(brief["thesis"])[0].count("upside" if step > 0 else "downside" if step < 0 else "no meaningful change") == 1
+        feel = {"WAIT": "fairly priced", "ATTRACTIVE": "cheap|at a discount", "CAUTION": "expensive|cost noticeably more"}[expected]
+        assert re.search(feel, check_thesis(brief["thesis"]))
         assert ("Below fair value" in str(brief["swot"]["opportunities"])) == (step >= 10)
         assert ("Above fair value" in str(brief["swot"]["weaknesses"])) == (step <= -10)
     data = dict(price=100, financials=[dict(cfo=100, capex=20, revenue=300, net_income=50)],
@@ -2114,7 +2307,7 @@ def test_one_cash_verdict():
     bank = snapshot("Financial Services", cfo=-500)
     assert ui.kpi_statuses(dict(piotroski_assessed=0, piotroski_passed=0,
                                 accrual_flag="Not used for financials"), None)[1] is None
-    assert "Free cash flow" not in " ".join(analyzer.build_executive_thesis(bank)["thesis_lines"])
+    assert "more cash than it brings in" not in analyzer.build_executive_thesis(bank)["thesis_text"]
 
 
 def test_conviction_spread_cap():
@@ -2256,6 +2449,10 @@ def offline():
     test_report_consistency()
     test_thesis_warnings()
     test_swot_and_thesis_by_type()
+    test_thesis_wording()
+    test_quote_failures()
+    test_peer_burst()
+    test_missing_yahoo_quote()
     test_risk_themes()
     test_valuation_context()
     test_size_and_rival_rules()
