@@ -1,0 +1,38 @@
+name: Refresh Yahoo snapshot
+
+on:
+  schedule:
+    - cron: "0 22 * * 1-5"  # Weekdays, after the US close all year.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: yahoo-snapshot
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+          cache: pip
+      # Includes yfinance and curl_cffi, plus what the app's own fetch and peer rules import.
+      - run: pip install -r requirements.txt
+      - run: python build_yahoo_snapshot.py
+      - name: Commit the snapshot if it changed
+        run: |
+          git add data/yahoo_snapshot.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Refresh Yahoo snapshot ($(date -u +%F))"
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"

@@ -167,6 +167,9 @@ def pdf(b):
 
     generated = datetime.now(ZoneInfo("America/New_York")).strftime("%d %b %Y  %H:%M %Z")
 
+    sources = {"finnhub": "Yahoo Finance · Finnhub", "snapshot": f"Yahoo snapshot {d.get('quote_snapshot_date')}"}.get(
+        d.get("quote_source"), "Yahoo Finance")
+
     def banner(page, total):
         rule(23, ink=INK, weight=1)
         c.drawImage(logo, 38, 792-61, 26, 23, preserveAspectRatio=True, mask="auto")
@@ -179,7 +182,7 @@ def pdf(b):
         text(409, 60, 165, 12, "Data as of " + _as_of(d), 8.5, True, right=True)
         rule(80)
         rule(748)
-        text(38, 757, 160, 13, "Sources: Yahoo Finance · " + ("Finnhub · " if d.get("quote_source") == "finnhub" else "") + "SEC EDGAR", 8, ink=MUTED)
+        text(38, 757, 160, 13, f"Sources: {sources} · SEC EDGAR", 8, ink=MUTED)
         text(193, 757, 226, 13, "For informational purposes only — not investment advice", 8, ink=MUTED, center=True)
         text(484, 757, 90, 13, f"Page {page} of {total}", 8, True, right=True)
 

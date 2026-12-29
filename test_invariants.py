@@ -2857,8 +2857,9 @@ def run():
     for ticker in ["OFFLINE"] + ([] if "--offline" in sys.argv else (sys.argv[1:] or TICKERS)):
         try:
             if ticker == "OFFLINE":
-                # A real key must never turn these into network calls. test_finnhub.py covers the fallback.
-                with patch.object(fetch.finnhub, "api_key", return_value=""):
+                # A real key must never turn these into network calls, nor saved quotes change their results.
+                # test_finnhub.py and test_yahoo_snapshot.py cover the fallbacks.
+                with patch.object(fetch.finnhub, "api_key", return_value=""), patch.object(fetch, "snapshot_entry", return_value={}):
                     offline()
                 insider_fixtures()
                 fii_fixtures()

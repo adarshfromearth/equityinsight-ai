@@ -1487,7 +1487,9 @@ def _entry_targets(data, valuation=None):
 
 
 def disclosures(data):
-    return (f"Data Sources & Disclosures | Yahoo Finance{', Finnhub' if data.get('quote_source') == 'finnhub' else ''} and SEC EDGAR | Snapshot fetched {data.get('fetched_at', 'at unknown time')}",
+    source = data.get("quote_source")
+    extra = ", Finnhub" if source == "finnhub" else f" (quote saved {data['quote_snapshot_date']})" if source == "snapshot" else ""
+    return (f"Data Sources & Disclosures | Yahoo Finance{extra} and SEC EDGAR | Snapshot fetched {data.get('fetched_at', 'at unknown time')}",
             "Form 13F reporting can lag quarter-end by 45 days. For informational and research purposes only; not investment advice.")
 
 

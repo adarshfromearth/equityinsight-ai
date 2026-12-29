@@ -20,7 +20,9 @@ Set `SEC_USER_AGENT` to an application name and monitored contact email in `.str
 
 `GEMINI_API_KEY` is optional and goes in the same place. It enables AI news summaries, thesis polishing and filing explanations; without it, the app still runs.
 
-`FINNHUB_API_KEY` is optional and goes in the same place. When Yahoo refuses a quote, the app uses Finnhub for the price, company details, ratios and an industry peer list. Without it, the app shows saved company details and puts fair value on hold.
+`FINNHUB_API_KEY` is optional and goes in the same place. When Yahoo refuses a quote and no fresh snapshot covers the ticker, the app uses Finnhub for the price, company details, ratios and an industry peer list. Without it, the app shows saved company details and puts fair value on hold.
+
+`data/yahoo_snapshot.json` holds full Yahoo quotes, analyst targets and peers for about 45 core tickers and their peers. The app uses an entry for up to 7 days when live Yahoo data fails. The `Refresh Yahoo snapshot` GitHub Action renews it on weekdays at 22:00 UTC. To renew it by hand, run `python build_yahoo_snapshot.py`, or add tickers to renew only those.
 
 `fii_data.db` is excluded from the repository, so a fresh clone shows no institutional ownership data until you build it locally with `python fii_tracker.py --quarters 4` (this needs `SEC_USER_AGENT`).
 

@@ -1183,6 +1183,8 @@ def quote_bar(data, details=(), *, repeats=False, slot=st):
             figures += f'<span class="tag" title="{escape(card["stance_label"])}">{escape(card["stance"])}</span>'
     if data.get("quote_source") == "finnhub":
         details = (*details, "Quote: Finnhub")
+    elif data.get("quote_source") == "snapshot":
+        details = (*details, f"Quote: Snapshot ({data['quote_snapshot_date']})")
     meta = "".join(f"<span>{escape(item)}</span>" for item in details if item)
     pinned = "" if repeats else f'<div class="quote-figures quote-pinned" aria-hidden="true">{figures}</div>'
     slot.html(f"""
@@ -2898,6 +2900,9 @@ def render_section(section, symbol, analyst, qp_from):
     elif data.get("quote_saved"):
         st.caption("Yahoo Finance is not returning fresh company details, so some figures come from an earlier load today."
                    + (" The price comes from Finnhub." if data.get("quote_source") == "finnhub" else ""))
+    elif data.get("quote_source") == "snapshot":
+        st.caption("Yahoo Finance is not returning live company details, so analyst targets, estimates and ratios come from the "
+                   f"Yahoo snapshot saved on {data['quote_snapshot_date']}. The price is newer when Yahoo's chart data loads.")
     elif data.get("quote_source") == "finnhub":
         st.caption("Yahoo Finance is unavailable, so the quote and ratios come from Finnhub. Analyst targets are not included, "
                    "so fair value may differ from usual.")

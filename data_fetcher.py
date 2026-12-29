@@ -796,8 +796,63 @@ def pence_to_pounds(info):
     return out
 
 
+SNAPSHOT_PATH = Path(__file__).with_name("data") / "yahoo_snapshot.json"
+SNAPSHOT_SECONDS = 7 * 86400
+SNAPSHOT_TIME = "%Y-%m-%dT%H:%M:%SZ"
+SNAPSHOT_MAX_MOVE = 1.4  # A larger price move suggests a split, so the saved per-share figures no longer apply.
+
+
+def quote_complete(info):
+    """Whether a quote has a price and currency, plus a market value for a company."""
+    price = first(number(info.get("currentPrice")), number(info.get("regularMarketPrice")))
+    return bool(price and price > 0 and info.get("currency")
+                and (info.get("quoteType") != "EQUITY" or (number(info.get("marketCap")) or 0) > 0))
+
+
+@st.cache_resource(max_entries=1, show_spinner=False)
+def _snapshot_tickers(path, modified):
+    """The saved file. Its modified time is part of the cache key, so a daily refresh is picked up."""
+    try:
+        return mapping(json.loads(Path(path).read_text(encoding="utf-8")).get("tickers"))
+    except (OSError, ValueError, AttributeError) as exc:
+        LOG.warning("Yahoo snapshot unavailable: %s", exc)
+        return {}
+
+
+def snapshot_entry(symbol):
+    """Complete data under 7 days old from build_yahoo_snapshot.py, with its age reference "at", or {}."""
+    try:
+        entry = mapping(_snapshot_tickers(str(SNAPSHOT_PATH), SNAPSHOT_PATH.stat().st_mtime_ns).get(symbol))
+        at = datetime.strptime(entry["fetched_at"], SNAPSHOT_TIME).replace(tzinfo=timezone.utc).timestamp()
+    except (OSError, KeyError, TypeError, ValueError):
+        return {}
+    if time.time() - at >= SNAPSHOT_SECONDS or not quote_complete(mapping(entry.get("info"))):
+        return {}
+    return dict(entry, at=at)
+
+
+def snapshot_quote(entry, chart=None):
+    """The saved quote with the current chart price when there is one, or {} when the two do not fit together."""
+    if not entry:
+        return {}
+    info, chart = entry["info"], chart or {}
+    live = number(chart.get("currentPrice"))
+    if live and live > 0 and chart.get("currency") == info["currency"]:
+        saved = first(number(info.get("currentPrice")), number(info.get("regularMarketPrice")))
+        if not 1 / SNAPSHOT_MAX_MOVE <= live / saved <= SNAPSHOT_MAX_MOVE:
+            return {}
+        # The saved close and time belong to an earlier session.
+        info = {k: v for k, v in info.items() if k not in ("previousClose", "regularMarketPreviousClose",
+                                                           "regularMarketChangePercent", "regularMarketTime")}
+        info.update(chart)
+    return pence_to_pounds(dict(info, quote_source="snapshot", quote_snapshot_date=entry["fetched_at"][:10]))
+
+
 def quote(symbol, issues):
-    """Yahoo's quote, or else the last good one, Finnhub's, or basic details marked quote_unavailable."""
+    """Yahoo's quote, or else the saved snapshot, Finnhub's, or basic details marked quote_unavailable.
+
+    A quote this process loaded after the snapshot was taken replaces it.
+    """
     memory = _last_good()
     saved, failures, now = memory["quotes"], memory["failures"], time.time()
     if now - failures.get(symbol, 0) < QUOTE_COOLDOWN:
@@ -819,16 +874,24 @@ def quote(symbol, issues):
             failures[symbol] = time.time()
         else:
             failures.pop(symbol, None)
+            if not quote_complete(info) and snapshot_entry(symbol):
+                LOG.warning("Yahoo quote for %s is incomplete, using the saved snapshot", symbol)
+                yahoo_quote.clear(symbol)  # Ask again next time instead of reusing the thin answer.
+                break
             saved[symbol] = (time.time(), info)
             return pence_to_pounds(info)
     issues.append(f"{symbol} quote details unavailable")
-    chart, live = chart_quote(symbol), finnhub.price_fields(symbol)
+    chart, entry = chart_quote(symbol), snapshot_entry(symbol)
+    stored = snapshot_quote(entry, chart)
+    live = {} if stored else finnhub.price_fields(symbol)
     at, info = saved.get(symbol, (0, None))
-    if info and now - at < SAVED_QUOTE_SECONDS:
+    if info and now - at < SAVED_QUOTE_SECONDS and not (stored and entry["at"] > at):
         # The previous close is from an earlier session, so today's change comes from the live sources.
         kept = {k: v for k, v in info.items() if k not in ("previousClose", "regularMarketPreviousClose",
                                                            "regularMarketChangePercent")}
         return pence_to_pounds({**kept, **chart, **live, "quote_saved": True})
+    if stored:
+        return stored
     basics = {**basic_details(symbol), **chart, **live}
     if live:
         if "." not in symbol:
@@ -1022,6 +1085,17 @@ def finnhub_peer(symbol):
     return pence_to_pounds({**known, **details}) if details else {}
 
 
+def snapshot_peer_set(symbol):
+    """The peers saved with a fresh snapshot, or None."""
+    entry = snapshot_entry(symbol)
+    choice = mapping(entry.get("peers"))
+    if not choice.get("symbols"):
+        return None
+    return dict(symbols=list(choice["symbols"]), confidence=choice.get("confidence"), reason=(
+        f"{choice.get('reason', '')} Yahoo's peer search is unavailable, so this is the set saved on "
+        f"{str(choice.get('selected_at') or entry['fetched_at'])[:10]}.").strip())
+
+
 def finnhub_peer_set(symbol):
     """Up to four same-industry names, large saved listings first. None when fewer than two exist."""
     if symbol in CURATED_PEERS and finnhub.api_key():
@@ -1052,8 +1126,10 @@ def _peer_record(peer):
     issues = []
     try:
         other = peer_profile(peer)
+        if not quote_complete(other):
+            other = snapshot_quote(snapshot_entry(peer)) or other
     except Exception:
-        other = finnhub_peer(peer)
+        other = snapshot_quote(snapshot_entry(peer)) or finnhub_peer(peer)
         if not other:
             raise
     price = first(number(other.get("currentPrice")), number(other.get("regularMarketPrice")))
@@ -1157,7 +1233,7 @@ def peers_table(symbol, custom, issues):
             status["incomplete"] = True
             choice = saved.get(symbol)
             kept = choice is not None
-            choice = choice or finnhub_peer_set(symbol)
+            choice = choice or snapshot_peer_set(symbol) or finnhub_peer_set(symbol)
             if choice is None:
                 issues.append("Peer data temporarily unavailable")
                 status.update(confidence="unavailable", reason=(
@@ -1417,7 +1493,8 @@ def get_stock_data(ticker_symbol, custom_peers="", wacc=.10, terminal_growth=.03
     info, prices, years, history_periods, ownership, targets, news, issues = yahoo_snapshot(symbol)
     source = info.get("quote_source") or (None if info.get("quote_unavailable") else "yahoo")
     fallback = source == "finnhub" and not info.get("quote_unavailable")
-    quote_gap = bool(info.get("quote_unavailable") or info.get("quote_saved") or fallback)
+    stored = source == "snapshot"
+    quote_gap = bool(info.get("quote_unavailable") or info.get("quote_saved") or fallback or stored)
     if quote_gap:
         yahoo_snapshot.clear(symbol)  # Let the next load try Yahoo again.
     fund = fund_label(info)
@@ -1533,8 +1610,8 @@ def get_stock_data(ticker_symbol, custom_peers="", wacc=.10, terminal_growth=.03
         "earnings_calendar": calendar,
         "price_action": prices, "peers": peers, "peers_resolved": True, "peer_note": peer_status.get("reason", ""),
         "peer_confidence": peer_status.get("confidence"), "peer_problems": peer_status.get("problems", {}),
-        "quote_source": source,
-        "retry_at": time.time() + (finnhub.QUOTE_SECONDS if fallback else RETRY_SECONDS) if quote_gap or peer_status.get("incomplete") else None,
+        "quote_source": source, "quote_snapshot_date": info.get("quote_snapshot_date"),
+        "retry_at": time.time() + (finnhub.QUOTE_SECONDS if fallback or stored else RETRY_SECONDS) if quote_gap or peer_status.get("incomplete") else None,
         "quote_unavailable": bool(info.get("quote_unavailable")), "quote_saved": bool(info.get("quote_saved")),
         "sectorKey": info.get("sectorKey"), "filings": sec, "news": news,
         "analyst_targets": targets,

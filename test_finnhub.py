@@ -56,7 +56,8 @@ class FinnhubTests(unittest.TestCase):
         self.key = "test-key"
         self.reset()
         for patcher in (patch.object(fetch.yf, "Ticker", Yahoo), patch.object(finnhub.time, "sleep"),
-                        patch.object(finnhub, "api_key", lambda: self.key)):
+                        patch.object(finnhub, "api_key", lambda: self.key),
+                        patch.object(fetch, "snapshot_entry", return_value={})):  # A fresh snapshot would come first.
             patcher.start()
             self.addCleanup(patcher.stop)
         patcher = patch.object(finnhub.requests, "get", side_effect=self.reply)
