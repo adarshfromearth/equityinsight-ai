@@ -4,6 +4,7 @@ from inspect import signature
 import json
 import hashlib
 import math
+import time
 from urllib.parse import quote
 from pathlib import Path
 from urllib.parse import urlencode
@@ -33,7 +34,7 @@ from scorecard import fair_value_rule, factor_columns, LABELS, NOTE, scorecard
 from analyzer import classify_valuation, fiscal, VALUATION_THRESHOLD
 from analyzer import blend_lines, build_proactive_signals, build_smart_money_verdict, prepare_snapshot, format_company_title, valid_peer_value, _entry_targets
 from dcf_model import fmt_signed_currency, trend_amounts
-from dcf_model import capex_intensity, capex_note, dcf_inputs_line, peer_exclusion_note, screen_peers
+from dcf_model import ESTIMATES_FAR_APART, capex_intensity, capex_note, dcf_inputs_line, peer_exclusion_note, screen_peers
 from analyzer import build_dollar_of_sales_breakdown, starter_price, kpi_statuses, build_executive_thesis, sales_margin, core_ratio_values, CASH_NOT_USED
 from analyzer import rival_scorecard, peer_is_winner, peer_snapshot, MULTIPLES, format_peer_ratio
 from analyzer import statement_periods, quarter_label, SAFETY_LABEL, SAFETY_MATH, SAFETY_HELP, safety_price
@@ -213,6 +214,8 @@ a.peer-back:is(:hover,:focus-visible) {border-color:var(--line_strong)}
 .statement thead .rolling {color:var(--text)}
 .statement tr>:first-child {position:sticky;left:0;text-align:left;white-space:normal;
  min-width:min(200px,40vw);box-shadow:1px 0 var(--line)}
+/* On phones, start the scroll at the newest period instead of the oldest. */
+@media(max-width:767px){.statement {direction:rtl} .statement table {direction:ltr}}
 .health-intro {padding:16px 20px;font-size:14px;line-height:20px}
 .health-intro strong {display:block;margin-bottom:4px}
 .health-test {display:grid;grid-template-columns:48px 1fr auto;gap:12px;align-items:center;
@@ -288,6 +291,7 @@ ul.kpi-tests li {font-size:14px;line-height:20px}
 .quote-figures {display:flex;align-items:center;gap:12px;flex:none;line-height:32px;white-space:nowrap}
 .quote-figures b {font-size:16px;font-weight:600;color:var(--tone,var(--text))}
 .quote-figures .tag {color:var(--tone)}
+.quote-bar .quote-pinned {display:none}
 @media(max-width:767px) {
  .quote-bar:not(.quote-repeats) {flex-wrap:wrap}
  .quote-repeats .quote-figures {position:absolute;right:0;top:0}
@@ -385,11 +389,13 @@ $tab_positions
 .st-key-research_sections [role="radiogroup"] button {transition:color 180ms ease,background-color 180ms ease}
 @container (max-width:980px) {
  .st-key-research_sections [role="radiogroup"] button {padding-inline:4px}
- .st-key-research_sections button [data-testid="stIconMaterial"] {display:none}
+ .st-key-research_sections button span:has(> [data-testid="stIconMaterial"]) {display:none}
 }
 @container (max-width:670px) {
- .st-key-research_sections [role="radiogroup"] button {position:relative;flex:1 0 auto;padding-inline:16px}
- /* Scrolling tabs differ in width, so each one sweeps its own underline. */
+ /* Wrap to a second row so every section stays visible. */
+ .st-key-research_sections [role="radiogroup"] {flex-wrap:wrap}
+ .st-key-research_sections [role="radiogroup"] button {position:relative;flex:1 0 auto;padding-inline:8px}
+ /* Wrapped tabs differ in width, so each one sweeps its own underline. */
  .st-key-research_sections [role="radiogroup"]::after {display:none}
  .st-key-research_sections [role="radiogroup"] button::after {
   content:"";position:absolute;inset:auto 16px 0;height:2px;border-radius:1px;background:var(--action);
@@ -527,6 +533,13 @@ html,.stApp [data-testid="stMain"] {scroll-behavior:smooth}
   .quote-name {animation:condense linear both}
   .quote-bar::before,.quote-ticker,.quote-repeats .quote-figures,.quote-name {
    animation-timeline:--section-exit;animation-range:exit 0% exit 100%}
+  /* On phones the figures wrap below the name. Swap them for a copy that fits the one-line bar. */
+  @media (max-width:767px) {
+   .quote-bar:not(.quote-repeats) .quote-figures {animation:condense linear both}
+   .quote-bar .quote-pinned.quote-figures {display:flex;position:absolute;right:0;top:0;animation:fadeIn linear both}
+   .quote-bar:not(.quote-repeats) .quote-figures,.quote-bar .quote-pinned.quote-figures {
+    animation-timeline:--section-exit;animation-range:exit 0% exit 100%}
+  }
  }
 }
 @keyframes condense {
@@ -1162,6 +1175,7 @@ def quote_bar(data, details=(), *, repeats=False, slot=st):
         color = classify_valuation(number(data["canonical_metrics"].get("upside")))["color"]
         figures += f'<b style="--tone:{color}">{escape(upside)}</b><span class="tag" style="--tone:{color}">{escape(verdict)}</span>'
     meta = "".join(f"<span>{escape(item)}</span>" for item in details if item)
+    pinned = "" if repeats else f'<div class="quote-figures quote-pinned" aria-hidden="true">{figures}</div>'
     slot.html(f"""
         <div class="quote-bar{' quote-repeats' if repeats else ''}">
           <div class="quote-name">
@@ -1170,6 +1184,7 @@ def quote_bar(data, details=(), *, repeats=False, slot=st):
           </div>
           <span class="quote-ticker" aria-hidden="true">{escape(data['ticker'])}</span>
           <div class="quote-figures">{figures}</div>
+          {pinned}
         </div>""")
 
 
@@ -1202,6 +1217,18 @@ def value_rule_html(data, label="Estimated fair value"):
       </div>"""
 
 
+def estimate_spread_context(data):
+    """Qualify the verdict when the methods behind the blended value disagree widely."""
+    headline = data.get("headline") or {}
+    if headline.get("agreement_level") != ESTIMATES_FAR_APART:
+        return ""
+    values = [p["value"] for p in headline.get("components") or [] if p.get("weight") and p.get("value")]
+    if len(values) < 2:
+        return ""
+    low, high = (starter_price(v, data.get("currency")) for v in (min(values), max(values)))
+    return f'<div class="ei-range">{escape(ESTIMATES_FAR_APART)}: {escape(low)} to {escape(high)}</div>'
+
+
 def scorecard_html(data):
     card = scorecard(data)
     palette = {"Positive": THEME["emerald"], "Weak": THEME["rose"]}
@@ -1220,7 +1247,7 @@ def scorecard_html(data):
     tones = {"Current Share Price": THEME["text"], "Estimated Fair Value": THEME["gold"]}
     if card["quote"]["Estimated Fair Value"] == "N/A":
         tones["Estimated Fair Value"] = THEME["muted"]
-    context = {"Current Share Price": share_price_context(data)}
+    context = {"Current Share Price": share_price_context(data), "Verdict": estimate_spread_context(data)}
     quote = "".join(f'<div><small>{label}</small><strong style="--tone:{tones.get(label, verdict)}">{escape(value)}</strong>'
                     f'{context.get(label, "")}</div>' for label, value in card["quote"].items())
     rows = ""
@@ -1420,7 +1447,7 @@ def valuation_sensitivity(data, analyst):
     currency = data.get("currency")
     result = valuation["dcf"]
     valuation_note(valuation, lambda value: starter_price(value, currency))
-    weights, inputs = blend_lines(valuation, currency)
+    weights, inputs = blend_lines(valuation, currency, exact=analyst)
     custom = rates is not None and any(abs(a - b) > 1e-8 for a, b in zip(rates, default_dcf_rates(data)))
     if rule := value_rule_html(data, "Your custom estimate" if custom else "Estimated fair value"):
         st.html(f'<div class="rule-box">{rule}</div>')
@@ -1981,34 +2008,34 @@ def rival_table(rows, columns, winners):
             f'<tbody>{"".join(lines)}</tbody></table></div>')
 
 
-def customize_peers(ticker):
-    key = f"custom_peers_{ticker}"
-    input_key = f"peer_input_{ticker}"
-    sync_key = f"peer_sync_{ticker}"
-    current_custom_str = ", ".join(st.session_state.get(key, []))
-    # Streamlit forbids writing a widget key after rendering it. Sync on the
-    # next run so Reset clears both the field and the committed selection.
-    if st.session_state.pop(sync_key, False):
-        st.session_state[input_key] = current_custom_str
-    with st.expander("Customize Peers", expanded=False):
-        with st.form(key=f"peer_form_{ticker}", enter_to_submit=True):
-            text = st.text_input("Add or override peer tickers (comma-separated, e.g. ORCL, CRM, SAP)",
-                                 value=current_custom_str if input_key not in st.session_state else None,
-                                 key=input_key, help="Choose up to four peers. Reset restores automatic peers.")
-            left, right = st.columns(2)
-            apply = left.form_submit_button("Apply Peers", type="primary", width="stretch")
-            reset = right.form_submit_button("Reset to Default", width="stretch")
-        if apply or reset:
-            selected = [] if reset else parse_custom_peers(ticker, text or "")
-            if len(selected) > 4:
-                st.warning("Choose up to four peers. The previous selection is still active.")
-                return
-            st.session_state[key] = selected
-            st.session_state[sync_key] = True
-            if selected:
-                # Allow an explicit retry after a partial or failed fetch.
-                snapshot.clear(ticker, ",".join(selected))
-            st.rerun()
+def customize_peers(ticker, automatic=()):
+    """Edit the current peers in place, whether they were chosen by the rules or by the user."""
+    key, input_key, shown_key = f"custom_peers_{ticker}", f"peer_input_{ticker}", f"peer_shown_{ticker}"
+    custom = st.session_state.get(key, [])
+    current = list(custom or automatic)
+    # Streamlit forbids writing a widget key after rendering it, so refresh the field first.
+    if input_key not in st.session_state or st.session_state.get(shown_key) != current:
+        st.session_state[input_key] = ", ".join(current)
+        st.session_state[shown_key] = current
+    with st.form(key=f"peer_form_{ticker}", enter_to_submit=True):
+        field, left, right = st.columns([4, 1, 1], vertical_alignment="bottom")
+        text = field.text_input("Edit peers (up to four tickers, comma-separated)", key=input_key,
+                                help="Your list replaces the automatic peers. Reset restores them.")
+        apply = left.form_submit_button("Apply", width="stretch")
+        reset = right.form_submit_button("Reset", width="stretch")
+    if apply or reset:
+        selected = [] if reset else parse_custom_peers(ticker, text or "")
+        if len(selected) > 4:
+            st.warning("Choose up to four peers. The previous selection is still active.")
+            return
+        if not custom and selected == current:
+            return  # Applying the untouched automatic list should not turn it into a manual one.
+        st.session_state[key] = selected
+        st.session_state.pop(shown_key, None)
+        if selected:
+            # Allow an explicit retry after a partial or failed fetch.
+            snapshot.clear(ticker, ",".join(selected))
+        st.rerun()
 
 
 def peer_screen_note(data, rows, columns, analyst):
@@ -2033,20 +2060,21 @@ def peer_comparison(data, report, analyst):
             loaded = [r["Ticker"] for r in rows[1:]]
             if loaded:
                 st.html(f'<span class="peer-badge">Showing custom peers: {escape(", ".join(loaded))}</span>')
+            problems = data.get("peer_problems") or {}
             for symbol in custom:
                 if symbol not in loaded:
-                    st.warning(f"Could not load data for '{escape(symbol)}'.")
+                    st.warning(problems.get(symbol) or f"Could not load data for '{symbol}'.")
+        if data.get("peer_note") and data.get("peer_confidence") != "unavailable":
+            st.caption(data["peer_note"] + ("" if custom else " Edit peers below."))
+        customize_peers(data["ticker"], [] if custom else [r["Ticker"] for r in rows[1:]])
         st.write(peer_snapshot(rows, columns))
         st.html(rival_table(rows, columns, winners))
-        st.caption("Click any rival ticker to open its full research brief.")
-        st.caption("Green marks the best eligible values, including ties at the precision shown.")
-        st.caption("Revenue growth compares the latest quarter with a year earlier. P/E uses trailing earnings.")
+        st.caption("Select a ticker to open its brief · Green marks the best values · "
+                   "Growth is the latest quarter vs. a year earlier · P/E is trailing")
         if note := peer_screen_note(data, rows, columns, analyst):
             st.caption(note)
         if note := reit_note(data):
             st.caption(note)
-        if data.get("peer_note"):
-            st.caption(data["peer_note"])
     with st.expander("Peer scorecard", expanded=analyst):
         table(pd.DataFrame(report["qualitative_story"]["peer_takeaway"]["scorecard_rows"]), hide_empty=True)
         fig = go.Figure()
@@ -2079,7 +2107,8 @@ def peer_comparison(data, report, analyst):
                 st.caption("Above 65x · " + " · ".join(off_scale))
         else:
             st.caption("Peer comparison unavailable.")
-        st.write(report["quadrant"])
+        if report["quadrant"] != "Unclassified":
+            st.write(report["quadrant"])
         details = data["peers"].drop(columns=["industryKey", "financial_institution"], errors="ignore")
         if bank:
             details = details.drop(columns=["Operating Margin (%)", "Debt / Equity"], errors="ignore")
@@ -2382,7 +2411,7 @@ def statement_cards(data, periods):
         st.caption(f"{currency} · T = trillions, B = billions, M = millions, K = thousands · {timing} {span}")
         rows = []
         for metric in metrics:
-            if metric not in frame.index:
+            if metric not in frame.index or (frame.loc[metric] == "N/A").all():
                 continue
             cells = "".join(f"<td>{escape(str(value))}</td>" for value in frame.loc[metric])
             style = "summary" if metric in SUMMARY_ROWS else ""
@@ -2771,8 +2800,19 @@ def research_status(data, scan, peers):
     else:
         status = "ready"
     color = THEME["emerald" if available else "muted"]
+    annual = {f.get("form") for f in data.get("filings") or []}
+    coverage = f"{form} {status}"
+    if not scan and "filings" in data and "10-K" not in annual:
+        # Only 10-K filers can be scanned, so don't imply that one is waiting.
+        # Heavy filers can push a 10-K off the recent list, so other forms alone prove nothing.
+        foreign = next((f for f in ("20-F", "40-F") if f in annual), None)
+        failed = any("SEC EDGAR filings" in str(issue) for issue in data.get("issues") or [])
+        if foreign:
+            coverage = f"files {foreign}, not a 10-K"
+        elif not annual:
+            coverage = "SEC filings unavailable" if failed else "no SEC filings found"
     st.html(f'<div class="research-status"><span style="color:{color}">●</span> {escape(state)} · '
-            f'{ranked} rival{"s" if ranked != 1 else ""} ranked · {escape(form)} {status}</div>')
+            f'{ranked} rival{"s" if ranked != 1 else ""} ranked · {escape(coverage)}</div>')
 
 
 def keep_section_selected():
@@ -2794,6 +2834,13 @@ def main():
         "Filings & Earnings": ("description", "Earnings calls, changes in annual risks and recent filings."),
         "Sales & Ratios": ("donut_large", "Sales mix, core ratios, insider trades and institutional ownership."),
     }
+    if st.session_state.get(f"fund_{symbol}"):
+        # Funds have a single page, so section tabs would only repeat it.
+        with st.container(key="section_heading_dashboard"):
+            st.markdown("**Overview** Price, dividend yield and trend for this fund.")
+        with st.container(key="section_body_dashboard", gap="small"):
+            render_section("Overview", symbol, analyst, qp_from)
+        return
     with st.container(key="research_sections", gap="small"):
         supported = signature(st.segmented_control).parameters
         options = {k: v for k, v in {"size": "large", "required": True}.items() if k in supported}
@@ -2815,7 +2862,13 @@ def main():
 def render_section(section, symbol, analyst, qp_from):
     custom_peers = st.session_state.get(f"custom_peers_{symbol}", [])
     with st.spinner("Loading custom peers..." if custom_peers else f"Loading {symbol} research…"):
-        data = normalize_stock_payload(snapshot(symbol, ",".join(custom_peers)))
+        request = (symbol, ",".join(custom_peers))
+        payload = snapshot(*request)
+        if payload.get("peers_retry_at") and time.time() >= payload["peers_retry_at"]:
+            # A failed peer fetch should not stay on screen for the full hour.
+            snapshot.clear(*request)
+            payload = snapshot(*request)
+        data = normalize_stock_payload(payload)
         result = st.session_state.get(f"annual_scan_{symbol}") or {}
         data["filing_excerpts"] = {
             f"Item {change['item']} · {index}": change["after"]
@@ -2825,6 +2878,14 @@ def render_section(section, symbol, analyst, qp_from):
     if reason := unsupported_reason(data):
         st.warning(reason)
         return
+    fund, fund_key = bool(fund_label(data)), f"fund_{symbol}"
+    if fund != bool(st.session_state.get(fund_key)):
+        # The tabs are drawn before the data loads. Redraw them once the security type is known.
+        st.session_state[fund_key] = fund
+        st.rerun()
+    if data.get("peer_confidence") == "unavailable":
+        # The headline estimate appears in every section, so the gap must too.
+        st.warning(data["peer_note"])
     with st.spinner(f"Loading {symbol} research…"):
         if fund_label(data):
             data = prepare_snapshot(data)
@@ -2841,8 +2902,6 @@ def render_section(section, symbol, analyst, qp_from):
             return
         # Reserve the title's place above the peer controls. Its figures need the prepared snapshot.
         slot = st.empty() if section != "Overview" else None
-        if section == "Valuation & Peers":
-            customize_peers(symbol)
         data = prepare_snapshot(data, rates=default_dcf_rates(data))
         if section in ("Overview", "Valuation & Peers", "Sales & Ratios"):
             report = generate_hybrid_report(symbol, data)

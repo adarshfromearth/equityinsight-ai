@@ -13,6 +13,7 @@ import analyzer
 import data_fetcher as fetch
 import dcf_model as model
 import main as ui
+import peer_selection
 import risk_diff
 import insider_tracker as tracker
 
@@ -1298,74 +1299,329 @@ def test_manager_display_and_export():
                   fii_summary=dict(top_holders=[], total_fii_holders=0))
 
 
-def test_peer_waterfall():
-    from types import SimpleNamespace
-    ticker = "OBSCURE"
-    info = dict(industryKey="obscure-instruments", sector="Technology")
+def peer_company(symbol, cap, industry="Obscure Tools", sector="Technology", **extra):
+    base = dict(symbol=symbol, longName=f"{symbol} Works", quoteType="EQUITY", currency="USD", marketCap=cap,
+                industry=industry, sector=sector, country="United States", forwardPE=20, trailingPE=22,
+                profitMargins=.1, operatingMargins=.2, returnOnEquity=.15, revenueGrowth=.1, debtToEquity=20,
+                averageDailyVolume3Month=100, longBusinessSummary="Makes obscure tools.")
+    return {**base, **extra}
+
+
+def pick_peers(ticker, companies, fail=(), fx=None):
+    """Run the selector over an in-memory market that honours the query's filters."""
+    book = {c["symbol"]: c for c in companies}
+
+    def matches(node, c):
+        op, args = node["operator"].upper(), node["operands"]
+        if op in ("AND", "OR"):
+            return (all if op == "AND" else any)(matches(n, c) for n in args)
+        field, value = args[0], args[1]
+        if field == "intradaymarketcap":
+            return (c["marketCap"] or 0) > value if op == "GT" else (c["marketCap"] or 0) < value
+        tag = peer_selection._tag
+        actual = {"region": c.get("region", "us"), "exchange": c.get("exchange", "NMS")}.get(field, c.get(field))
+        return tag(actual) in [tag(v) for v in args[1:]]
+
+    def screen(query, size):
+        if "screen" in fail:
+            raise TimeoutError()
+        found = [c for c in companies if matches(query.to_dict(), c)]
+        return sorted(found, key=lambda c: -(c["marketCap"] or 0))[:size]
+
+    def load(symbol):
+        if symbol in fail:
+            raise fail[symbol] if isinstance(fail, dict) else TimeoutError()
+        return book[symbol]
+    return peer_selection.select_peers(ticker, book[ticker], screen=screen, load=load, eligible=fetch._eligible,
+                                       fx_to_usd=(fx or {}).get)
+
+
+def test_peer_selection():
+    tools = "Software - Infrastructure"
+    def company(symbol, cap, industry=tools, **extra):
+        return peer_company(symbol, cap, industry, **extra)
+    me = company("ME", 10e9)
+    assert math.isclose(sum(peer_selection.WEIGHTS.values()), 1)
+    assert list(peer_selection.WEIGHTS.values()) == [.40, .25, .25, .10]
+
+    # The band widens 5x, 10x, 25x, and stops once three direct peers are found.
+    close = [company(s, cap) for s, cap in (("A", 9e9), ("B", 20e9), ("C", 40e9))]
+    far = [company("TEN", 80e9), company("WIDE", 200e9), company("GIANT", 900e9)]
+    result = pick_peers("ME", [me, *close, *far])
+    assert result["symbols"] == ["A", "B", "C"] and result["confidence"] == "normal", result
+    assert result["reason"] == "Chosen for the same industry, 0.9–4.0x ME's size and similar margins."
+    result = pick_peers("ME", [me, *close[:2], *far])
+    assert result["symbols"] == ["A", "B", "TEN"] and result["confidence"] == "normal", result
+    result = pick_peers("ME", [me, close[0], *far])
+    assert result["symbols"] == ["A", "TEN", "WIDE"] and result["confidence"] == "low"
+    assert "Low confidence: sizes differ widely" in result["reason"]
+    assert "Low confidence: few direct peers" in pick_peers("ME", [me, *close[:2]])["reason"]
+
+    # Sector names fill in only when fewer than two direct peers exist.
+    sector = [company(s, 11e9, "Computer Hardware") for s in ("S1", "S2", "S3")]
+    assert pick_peers("ME", [me, *close[:2], *sector])["symbols"] == ["A", "B"]
+    result = pick_peers("ME", [me, close[0], *sector])
+    assert result["symbols"][0] == "A" and len(result["symbols"]) == 3 and result["confidence"] == "low"
+    assert "plus sector names" in result["reason"]
+
+    # Gates: loss makers, extreme multiples, distorted growth and other business types are not peers.
+    bad = [company("LOSS", 10e9, forwardPE=None), company("HYPE", 10e9, forwardPE=101),
+           company("JUMP", 10e9, revenueGrowth=3.5), company("ME-PA", 10e9), company("OTC", 10e9, exchange="PNK")]
+    assert pick_peers("ME", [me, *close, *bad])["symbols"] == ["A", "B", "C"]
+    bank = company("BANK", 10e9, "Banks - Regional", sector="Financial Services")
+    insurers = [company(f"I{i}", 10e9, "Insurance - Life", sector="Financial Services") for i in range(3)]
+    assert pick_peers("BANK", [bank, *insurers])["confidence"] == "none"
+
+    # Technology platforms are related only when both exceed $1T.
+    big = [company("BIG", 3e12), company("SHOP", 2e12, "Internet Retail", sector="Consumer Cyclical"),
+           company("ADS", 1.5e12, "Internet Content & Information", sector="Communication Services"),
+           company("PHONE", 4e12, "Consumer Electronics"), company("SMALLADS", .9e12, "Internet Content & Information")]
+    assert set(pick_peers("BIG", big)["symbols"]) == {"SHOP", "ADS", "PHONE"}
+
+    # Share classes collapse to the most traded line, and the subject never meets itself.
+    classes = [company("AAX", 9e9, longName="Twin Inc. Class C", averageDailyVolume3Month=5),
+               company("AAXL", 9e9, longName="Twin Inc.", averageDailyVolume3Month=9),
+               company("MEB", 10e9, longName="ME Works Class B")]
+    symbols = pick_peers("ME", [me, *classes, *close[1:]])["symbols"]
+    assert sorted(symbols) == ["AAXL", "B", "C"], symbols
+
+
+def test_peer_markets():
+    def lender(symbol, cap, **extra):
+        return peer_company(symbol, cap, "Banks - Diversified", "Financial Services", **extra)
+    london = dict(currency="GBp", region="gb", exchange="LSE", country="United Kingdom")
+    fx = {"GBP": 1.25, "INR": .01}
+    me = lender("ME.L", 100e9, **dict(london, currency="GBP"))
+    # Forty foreign lines sit closest in size. None may use a slot meant for a British bank.
+    lines = [lender(f"0Q{i:02d}.L", 100e9, **dict(london, country="United States")) for i in range(20)]
+    lines += [lender(f"F{i}.L", 100e9, **dict(london, country="Spain")) for i in range(20)]
+    home = [lender("HOME.L", 40e9, longName="Home Bank plc", **london),
+            lender("HMB", 50e9, longName="Home Bank plc", country="United Kingdom")]
+    us = [lender(s, cap) for s, cap in (("U1", 120e9), ("U2", 125e9), ("U3", 130e9), ("U4", 126e9))]
+    symbols = pick_peers("ME.L", [me, *lines, *home, *us], fx=fx)["symbols"]
+    assert symbols[-1] == "HOME.L" and len(symbols) == 4 and "HMB" not in symbols, symbols
+    # A missing exchange rate is a failed fetch, not an empty market.
+    try:
+        pick_peers("ME.L", [me, *home, *us], fx={})
+        raise AssertionError("missing FX was ignored")
+    except peer_selection.PeerFetchError:
+        pass
+    # A venue without a cap borrows it from the same company's other line.
+    india = dict(currency="INR", region="in", country="India")
+    me = lender("ME.NS", 1e12, **india)
+    pair = [lender("ONE.NS", None, longName="One Ltd", **dict(india, averageDailyVolume3Month=900)),
+            lender("ONE.BO", 9e11, longName="One Ltd", **india)]
+    more = [lender(f"P{i}.NS", 1e12, **india) for i in range(2)]
+    assert "ONE.NS" in pick_peers("ME.NS", [me, *pair, *more], fx=fx)["symbols"]
+    # Four-digit Hong Kong codes are ordinary listings.
+    hong = dict(currency="USD", region="hk", country="China")
+    book = [lender("0700.HK", 9e10, **hong), *(lender(f"09{i}9.HK", 9e10, **hong) for i in range(3))]
+    assert len(pick_peers("0700.HK", book)["symbols"]) == 3
+
+
+def test_curated_peers():
+    berkshire = peer_company("BRK-B", 1.25e12, "Insurance - Diversified", "Financial Services", longName="Berkshire Hathaway Inc.")
+    small = [peer_company(s, 40e9, "Insurance - Diversified", "Financial Services") for s in ("AIG", "HIG")]
+    related = [peer_company(s, 135e9, "Insurance - Property & Casualty", "Financial Services") for s in ("CB", "PGR", "TRV")]
+    for market in ([berkshire], [berkshire, *small, *related]):
+        result = pick_peers("BRK-B", market)
+        assert result["symbols"] == ["CB", "PGR", "UNP", "DUK"] and result["confidence"] == "curated"
+        assert "Hand-picked" in result["reason"] and "insurance, rail and utility" in result["reason"]
+    # Curated names never replace a working rule-based answer or hide an outage.
+    rivals = [peer_company(s, 1e12, "Insurance - Diversified", "Financial Services") for s in ("R1", "R2")]
+    assert pick_peers("BRK-B", [berkshire, *rivals])["symbols"] == ["R1", "R2"]
+    for fail in (("screen",), ("R1", "R2")):
+        try:
+            pick_peers("BRK-B", [berkshire, *rivals], fail=fail)
+            raise AssertionError("an outage was treated as no peers")
+        except peer_selection.PeerFetchError:
+            pass
+    assert set(peer_selection.CURATED_PEERS) == {"BRK-A", "BRK-B"}
+    assert not any(hasattr(fetch, name) for name in ("_INDUSTRY_PEERS", "_SECTOR_PEERS", "_MARKET_BENCHMARKS"))
+
+
+def test_peer_fallbacks():
+    from yfinance.exceptions import YFRateLimitError
     def record(symbol):
-        return {"Ticker": symbol, "ROE (%)": 12, "Net Margin (%)": 9, "Trailing P/E": 20,
-                "industry": "Other", "Debt / Equity": .1}
-    def mocked(symbol):
-        if symbol == "EMPTY":
-            return {"Ticker": symbol, "ROE (%)": math.nan, "Net Margin (%)": None}
-        if symbol == "SPARSE":
-            return {"Ticker": symbol, "ROE (%)": 2679, "Trailing P/E": 20, "EV/EBITDA": .3}
         if symbol == "FAIL":
             raise TimeoutError()
-        return record(symbol)
-    def leaders(*symbols):
-        return SimpleNamespace(top_companies=pd.DataFrame({"symbol": list(symbols)}))
-
-    fetch.resolve_peers_universal.clear()
+        if symbol == "EMPTY":
+            raise fetch.UnusablePeer("has too few comparable ratios")
+        return {"Ticker": symbol, "ROE (%)": 12, "Net Margin (%)": 9, "Trailing P/E": 20,
+                "Rev Growth YoY (%)": 400 if symbol == "JUMP" else 10, "industry": "Other", "Debt / Equity": .1}
+    def reset():
+        fetch.resolve_peers_universal.clear()
+        fetch._last_good.clear()
+    choice = dict(symbols=["AAA", "BBB", "CCC"], reason="Chosen for the same industry.", confidence="normal")
+    reset()
     try:
-        with patch.object(fetch.yf, "Industry", return_value=leaders()) as industry, \
-                patch.object(fetch.yf, "Sector") as sector, patch.object(fetch, "_peer_record", side_effect=mocked):
-            frame = fetch.peers_table(ticker, info, "", [])
-            assert len(frame) == 4 and all(fetch.peer_ratio_count(r) >= 3 for r in frame.to_dict("records"))
-            data = dict(info, ticker=ticker, peers=frame, peers_resolved=True, comparison_metrics=record(ticker),
-                        financials=[dict(equity=100, true_debt_to_equity=.1)])
-            rows, keys, winners = analyzer.rival_scorecard(data)
-            assert len(rows) == 5 and "too little" not in analyzer.peer_snapshot(rows, keys)
-            assert ui.rival_table(rows, keys, winners).count('class="winner">0.1x') == 5
-            industry.assert_called_once_with(info["industryKey"])
-            sector.assert_not_called()
-
-            industry.return_value = leaders("obscure", "AAA", "aaa", "EMPTY", "SPARSE", "FAIL")
-            sector.return_value = leaders("AAA", "BBB", "CCC", "DDD")
-            result = fetch.resolve_peers_universal(ticker, dict(info, sectorKey="technology"))
-            assert result == ["AAA","BBB","CCC","DDD"]
-            sector.assert_called_once_with("technology")
-            sector.reset_mock()
-            industry.return_value = leaders("AAA","BBB")
-            assert fetch.resolve_peers_universal("NEWT", dict(info, sectorKey="technology")) == ["AAA","BBB"]
-            sector.assert_not_called()
-            industry.side_effect = TimeoutError()
-            curated = fetch.resolve_peers_universal("WMT", dict(industry="Discount Stores", industryKey="discount-stores"))
-            assert curated == ["COST","TGT","KR","DG"]
-            sector.side_effect = TimeoutError()
-            assert len(fetch.resolve_peers_universal("ODD", dict(info, sectorKey="technology"))) == 4
-            assert len(fetch.resolve_peers_universal("BLANK", {})) == 4
-            custom = fetch.peers_table(ticker, info, "zz, YY, zz", [])
-            assert custom["Ticker"].tolist() == ["ZZ","YY"]
-            assert fetch.parse_custom_peers(ticker, " zz, obscure, YY, zz, , ") == ["ZZ", "YY"]
-            with patch.object(fetch, "resolve_peers_universal") as automatic:
-                assert fetch.peers_table(ticker, info, "zz", [])["Ticker"].tolist() == ["ZZ"]
+        with patch.object(fetch, "_peer_record", side_effect=record) as rows, \
+                patch.object(fetch, "peer_profile", return_value={"longName": "Me"}), \
+                patch.object(fetch, "select_peers", return_value=choice) as select:
+            # Nothing saved: say so, flag a retry, and never cache the failure.
+            select.side_effect = YFRateLimitError()
+            for _ in range(2):
                 issues = []
-                partial = fetch.peers_table(ticker, info, "obscure,zz,FAIL,empty,zz", issues)
-                assert partial["Ticker"].tolist() == ["ZZ"]
-                assert issues == ["Could not load data for 'FAIL'.", "Could not load data for 'EMPTY'."]
-                assert fetch.peers_table(ticker, info, "FAIL", []).empty
-                automatic.assert_not_called()
-                brief = analyzer._brief(dict(data, peers=custom))
-                assert [r["Ticker"] for r in brief["peers"][0]] == [ticker, "ZZ", "YY"]
-        with patch.object(fetch, "_peer_record", return_value={}):
-            assert not fetch.resolve_peers_universal("OUTAGE", {})
-        assert "too little" in analyzer.peer_snapshot([{"Ticker": ticker}], ["ROE (%)"])
+                frame, status = fetch.peers_table("ME", "", issues)
+                assert frame.empty and status["incomplete"] and status["confidence"] == "unavailable"
+                assert "does not mean the company has no peers" in status["reason"] and issues
+            assert select.call_count == 2
+            select.side_effect = None
+            frame, status = fetch.peers_table("ME", "", [])
+            assert frame["Ticker"].tolist() == choice["symbols"] and not status["incomplete"]
+            assert status["reason"] == choice["reason"]
+            fetch.peers_table("ME", "", [])
+            assert select.call_count == 3  # The day-long cache answered.
+
+            # After expiry, throttling reuses both the saved set and the saved rows.
+            fetch.resolve_peers_universal.clear()
+            select.side_effect, rows.side_effect = YFRateLimitError(), YFRateLimitError()
+            frame, status = fetch.peers_table("ME", "", [])
+            assert frame["Ticker"].tolist() == choice["symbols"] and status["incomplete"]
+            assert "last saved peer set" in status["reason"] and status["confidence"] == "normal"
+            rows.side_effect = record
+
+            # Custom peers bypass selection. Each missing one gets its true reason.
+            select.reset_mock()
+            issues = []
+            frame, status = fetch.peers_table("ME", "me, zz, FAIL, empty, jump, b=d!, zz", issues)
+            problems = status["problems"]
+            assert frame["Ticker"].tolist() == ["ZZ"] and set(problems) == {"FAIL", "EMPTY", "JUMP", "B=D!"}
+            assert problems["FAIL"] == "Could not load data for 'FAIL'."
+            assert "distorted" in problems["JUMP"] and "too few" in problems["EMPTY"]
+            assert "not a valid ticker" in problems["B=D!"]
+            assert str(problems).count("Could not load") == 1 and set(issues) == set(problems.values())
+            assert fetch.peers_table("ME", "zz, YY", [])[0]["Ticker"].tolist() == ["ZZ", "YY"]
+            assert fetch.parse_custom_peers("ME", " zz, me, YY, zz, , ") == ["ZZ", "YY"]
+            select.assert_not_called()
+
+        frame = pd.DataFrame([record(s) for s in ("AAA", "BBB", "CCC", "DDD")])
+        data = dict(ticker="ME", industryKey="obscure", peers=frame, peers_resolved=True, comparison_metrics=record("ME"),
+                    financials=[dict(equity=100, true_debt_to_equity=.1)])
+        table, keys, winners = analyzer.rival_scorecard(data)
+        assert len(table) == 5 and "too little" not in analyzer.peer_snapshot(table, keys)
+        assert ui.rival_table(table, keys, winners).count('class="winner">0.1x') == 5
+        assert "too little" in analyzer.peer_snapshot([{"Ticker": "ME"}], ["ROE (%)"])
         tied = [{"Debt / Equity": v} for v in (.11, .12, .2, -1)]
         best, _ = analyzer.compute_peer_winners_and_averages(tied[0], tied[1:])
         assert [analyzer.peer_is_winner(tied, best, "Debt / Equity", i) for i in range(4)] == [True, True, False, False]
     finally:
-        fetch.resolve_peers_universal.clear()
+        reset()
+
+
+def test_ampersand_tickers():
+    for symbol in ("M&M.NS", "M&MFIN.NS", "J&KBANK.NS", "ARE&M.NS", "S&SPOWER.BO"):
+        assert fetch.SYMBOL.fullmatch(symbol) and ui.sanitize_ticker(symbol.lower()) == symbol
+    for invalid in ("&", "&M", "M&", "M&&M", "A&B=C", "ABC&FROM=X", "A" * 20 + "&" + "B" * 10):
+        assert not ui.sanitize_ticker(invalid), invalid
+    assert ui.build_peer_link("M&M.NS", "MSFT") == "/?ticker=M%26M.NS&from=MSFT"
+    assert "M&amp;M.NS" in ui.rival_table([{"Ticker": "ME"}, {"Ticker": "M&M.NS"}], [], {})
+    check_exports(dict(ticker="M&M.NS"))
+
+
+def test_verdict_spread_context():
+    def card(values, agreement=model.ESTIMATES_FAR_APART):
+        parts = [dict(name=n, value=v, weight=w) for n, v, w in values]
+        return ui.estimate_spread_context(dict(currency="USD", headline=dict(agreement_level=agreement, components=parts)))
+    apart = [("DCF", 169.54, .4), ("Comps", 717.76, .4), ("Consensus", 635.32, .2)]
+    assert "Estimates are far apart: $169.54 to $717.76" in card(apart)
+    assert "$635.32 to $717.76" in card([("DCF", 169.54, 0), *apart[1:]])  # Unused methods don't count.
+    assert not card(apart, "Estimates are close") and not card(apart[:1]) and not ui.estimate_spread_context({})
+
+
+def test_display_polish():
+    parts = [dict(name=n, value=v, weight=w) for n, v, w in
+             (("DCF", 169.5432, .4), ("Comps", 717.7588, .4), ("Consensus", 635.3254, .2))]
+    valuation = dict(components=parts, blended_fair_value=sum(p["value"] * p["weight"] for p in parts))
+    simple = analyzer.blend_lines(valuation, "USD", exact=False)
+    assert "DCF 40%" in simple[0] and "Consensus 20%" in simple[0]
+    assert "$169.54 " in simple[1] and simple[1].endswith("$635.33")
+
+    # A gap under 10% of the peer median is not a weakness.
+    base = dict(ticker="ME", name="Me", price=100, sector="Technology", peers_resolved=True,
+                financials=[dict(equity=100)], peers=[{"Ticker": t, "Trailing P/E": 20} for t in "AB"])
+    for pe, flagged in ((20.5, False), (21.9, False), (22.5, True)):
+        weak = dict(analyzer.build_swot_analysis(dict(base, trailing_pe=pe))["weaknesses"])
+        assert ("Premium to peers" in weak) == flagged, (pe, weak)
+
+    # Rows with no reported value disappear. Partly reported rows stay.
+    rows = [dict(fiscal_date="2025-12-31", revenue=9e9, ebitda=None, gross_profit=None),
+            dict(fiscal_date="2024-12-31", revenue=8e9, ebitda=None, gross_profit=3e9)]
+    data = dict(ticker="ME", currency="USD", financial_currency="USD", financials=rows)
+    with patch.object(ui, "st") as display:
+        ui.statement_cards(data, analyzer.statement_periods(data))
+    markup = "".join(call.args[0] for call in display.html.call_args_list)
+    assert "EBITDA" not in markup and "Gross profit" in markup and "N/A" in markup
+
+
+def test_peer_editor():
+    from streamlit.testing.v1 import AppTest
+    def page():
+        from unittest.mock import patch
+        import streamlit as st
+        import main
+        custom = st.session_state.get("custom_peers_ME", [])
+        with patch.object(main, "snapshot"):
+            main.customize_peers("ME", [] if custom else st.session_state.get("auto", ["AAA", "BBB"]))
+    app = AppTest.from_function(page).run()
+    saved = lambda: app.session_state["custom_peers_ME"] if "custom_peers_ME" in app.session_state else []
+    def press(label):
+        next(b for b in app.button if b.label == label).click()
+        app.run()
+        assert not app.exception
+    assert app.text_input[0].value == "AAA, BBB"
+    press("Apply")
+    assert not saved()  # The untouched automatic list stays automatic.
+    app.text_input[0].input("aaa, ccc")
+    press("Apply")
+    assert saved() == ["AAA", "CCC"] and app.text_input[0].value == "AAA, CCC"
+    app.text_input[0].input("A, B, C, D, E")
+    press("Apply")
+    assert app.warning and saved() == ["AAA", "CCC"]
+    press("Reset")
+    assert not saved() and app.text_input[0].value == "AAA, BBB"
+    app.text_input[0].input("typo")
+    press("Reset")  # Reset also clears unsaved typing.
+    assert app.text_input[0].value == "AAA, BBB"
+    app.session_state["auto"] = ["DDD"]
+    app.run()
+    assert app.text_input[0].value == "DDD"
+
+
+def test_fund_sections():
+    from streamlit.testing.v1 import AppTest
+    def page():
+        from unittest.mock import patch
+        import pandas as pd
+        import streamlit as st
+        import main
+        def payload(symbol, peers):
+            return dict(ticker=symbol, name=symbol, price=100, currency="USD",
+                        quoteType="ETF" if symbol == "FUND" else "CRYPTOCURRENCY")
+        with patch.object(main, "snapshot", side_effect=payload), patch.object(main, "price_chart"), \
+                patch.object(main, "dossier", return_value=b"%PDF"):
+            main.main()
+    app = AppTest.from_function(page, default_timeout=30)
+    app.query_params["ticker"] = "FUND"
+    app.run()
+    assert not app.exception and app.session_state["fund_FUND"] is True
+    text = " ".join(m.value for m in app.markdown)
+    assert "trend for this fund" in text and "Test valuation" not in text
+    assert "research_section" not in [w.key for w in app.get("button_group")]
+    app.query_params["ticker"] = "COIN"
+    app.run()
+    assert not app.exception
+    assert "research_section" in [w.key for w in app.get("button_group")]
+
+
+def test_sticky_quote_bar():
+    data = analyzer.prepare_snapshot(dict(ticker="ME", name="Me", price=100, currency="USD", analyst_targets={"mean": 150}))
+    with patch.object(ui, "st") as display:
+        ui.quote_bar(data, slot=display)
+        ui.quote_bar(data, repeats=True, slot=display)
+    plain, repeats = (call.args[0] for call in display.html.call_args_list)
+    # Pages without a scorecard carry one hidden copy that phones pin beside the ticker.
+    assert plain.count('quote-pinned" aria-hidden="true"') == 1 and "quote-pinned" not in repeats
 
 
 def test_implied_growth():
@@ -1461,6 +1717,14 @@ def test_research_status():
             ui.research_status(dict(price=100, financials=[{}]), scan, peers)
             html = render.call_args.args[0]
             assert f"Data loaded · 1 rival ranked · 10-K {expected}" in html
+        failure = []
+        fetch.safe("SEC EDGAR filings", lambda: 1 / 0, [], failure)
+        for forms, issues, expected in [
+                (["20-F", "6-K"], [], "files 20-F, not a 10-K"), ([], [], "no SEC filings found"),
+                ([], failure, "SEC filings unavailable"), (["8-K", "10-K"], [], "10-K not scanned yet"),
+                (["8-K"], [], "10-K not scanned yet")]:  # A busy filer's 10-K can fall off the recent list.
+            ui.research_status(dict(price=100, filings=[dict(form=f) for f in forms], issues=issues), {}, peers)
+            assert expected in render.call_args.args[0], render.call_args.args[0]
         ui.research_status({}, {}, peers)
         assert "Data unavailable" in render.call_args.args[0]
 
@@ -1932,7 +2196,16 @@ def offline():
     test_smart_money_verdict()
     test_dollar_of_sales()
     test_implied_growth()
-    test_peer_waterfall()
+    test_peer_selection()
+    test_peer_markets()
+    test_curated_peers()
+    test_peer_fallbacks()
+    test_ampersand_tickers()
+    test_verdict_spread_context()
+    test_display_polish()
+    test_peer_editor()
+    test_fund_sections()
+    test_sticky_quote_bar()
     test_active_filers()
     test_manager_display_and_export()
     test_canonical_peers()

@@ -16,9 +16,11 @@ import streamlit as st
 import yfinance as yf
 
 from dcf_model import clean_peers, distorted_peer, is_financial, latest_quarters, signed_trailing_fcf, discounted_flows, free_cash_flow, number
+from peer_selection import select_peers
 
 LOG = logging.getLogger(__name__)
-SYMBOL = re.compile(r"[A-Z0-9^][A-Z0-9.^=\-]{0,23}")
+# An ampersand is allowed inside a plain symbol (M&M.NS), never beside "=" as in a query string.
+SYMBOL = re.compile(r"[A-Z0-9^][A-Z0-9.^=\-]{0,23}|(?=.{3,24}$)[A-Z0-9]+&[A-Z0-9]+(?:-[A-Z0-9]+)?(?:\.[A-Z]{1,3})?")
 ROWS = {
     "revenue": (0, "Total Revenue", "Operating Revenue"),
     "net_income": (0, "Net Income", "Net Income Common Stockholders"),
@@ -876,69 +878,6 @@ def valid_peer_value(value, column):
     return column != "Debt / Equity" or v >= 0
 
 
-# Industry keys and display names share the same punctuation-free lookup.
-_CLOUD = "MSFT AAPL GOOGL META AMZN ORCL"
-_RETAIL = "WMT COST TGT KR DG"
-_INDUSTRY_PEERS = {
-    "softwareinfrastructure": _CLOUD,
-    "softwareapplication": "CRM SAP NOW ADBE INTU MSFT",
-    "consumerelectronics": "AAPL SONY DELL HPQ LOGI",
-    "internetcontentinformation": "GOOGL META PINS SNAP BIDU",
-    "internetretail": "AMZN MELI BABA JD EBAY",
-    "discountstores": _RETAIL, "grocerystores": _RETAIL,
-    "banksdiversified": "JPM BAC C WFC GS",
-    "banksregional": "USB PNC TFC FITB MTB",
-    "semiconductors": "NVDA AMD AVGO TSM QCOM",
-    "semiconductorequipmentmaterials": "ASML AMAT LRCX KLAC TER",
-    "aerospacedefense": "RTX LMT BA NOC GD RKLB",
-    "communicationequipment": "CSCO ANET NOK ERIC MSI",
-    "drugmanufacturersgeneral": "LLY JNJ ABBV MRK PFE",
-    "oilgasintegrated": "XOM CVX SHEL BP TTE",
-}
-_SECTOR_PEERS = {
-    "technology": "MSFT AAPL NVDA ORCL IBM AVGO",
-    "financialservices": "JPM BAC WFC GS MS C",
-    "healthcare": "LLY JNJ ABBV UNH MRK ABT",
-    "consumerdefensive": "WMT COST TGT PG KO PEP",
-    "consumercyclical": "AMZN HD LOW MCD SBUX TJX",
-    "communicationservices": "GOOGL META NFLX DIS VZ T",
-    "industrials": "CAT GE RTX HON UPS DE",
-    "energy": "XOM CVX COP SLB EOG SHEL",
-    "basicmaterials": "LIN APD SHW FCX NEM ECL",
-    "realestate": "PLD AMT EQIX SPG O WELL",
-    "utilities": "NEE SO DUK AEP EXC SRE",
-}
-_MARKET_BENCHMARKS = "MSFT WMT JPM JNJ CAT XOM"
-
-
-def _classification(info, field):
-    return re.sub("[^a-z0-9]", "", str(info.get(field) or "").lower())
-
-
-def _benchmarks(info, field, groups, default=""):
-    for name in (field + "Key", field):
-        key = _classification(info, name)
-        if key in groups:
-            return groups[key].split()
-    return default.split()
-
-
-def _leaders(provider, key):
-    if not key:
-        return []
-    try:
-        frame = provider(key).top_companies
-        if not isinstance(frame, pd.DataFrame) or not len(frame.index):
-            return []
-        for col in ("symbol", "Symbol", "Ticker", "ticker"):
-            if col in frame:
-                return frame[col].tolist()
-        return [] if isinstance(frame.index, pd.RangeIndex) else frame.index.tolist()
-    except Exception as exc:
-        LOG.info("Peer leaders unavailable for %s: %s", key, exc)
-        return []
-
-
 def peer_ratio_count(row):
     """Count eligible comparison cells, counting the multiple column only once."""
     keys = ("Rev Growth YoY (%)", "Operating Margin (%)", "Net Margin (%)",
@@ -949,11 +888,23 @@ def peer_ratio_count(row):
         valid_peer_value(row.get(k), k) for k in ("EV/EBITDA", "P/S"))
 
 
+def peer_profile(symbol):
+    """Like quote(), but a failed fetch raises instead of looking like an empty company."""
+    profile = pence_to_pounds(mapping(yahoo_quote(symbol)))
+    if not (profile.get("longName") or profile.get("shortName")):
+        raise LookupError(f"No profile for {symbol}")
+    return profile
+
+
+class UnusablePeer(ValueError):
+    """The peer loaded, but its figures cannot support a comparison."""
+
+
 @st.cache_data(ttl=3600, max_entries=512, show_spinner=False)
 def _peer_record(peer):
     """Reuse validated annual statements for discovery and final rendering."""
     issues = []
-    other = quote(peer, issues)
+    other = peer_profile(peer)
     price = first(number(other.get("currentPrice")), number(other.get("regularMarketPrice")))
     target = number(other.get("targetMeanPrice"))
     upside = (target / price - 1) * 100 if price and price > 0 and target and target > 0 else None
@@ -972,58 +923,62 @@ def _peer_record(peer):
     metrics["financial_institution"] = financial
     if peer_ratio_count(metrics) < 3:
         # Exceptions aren't cached, so transient provider failures can recover.
-        raise ValueError(f"Insufficient comparable ratios for {peer}")
+        raise UnusablePeer("has too few comparable ratios")
     return {"Ticker": peer, "Company": other.get("longName") or other.get("shortName") or peer,
             "industry": other.get("industry"), "industryKey": other.get("industryKey"),
             "Price ($)": price, "Currency": other.get("currency"), **metrics, "Target Upside (%)": upside}
 
 
-def _valid_record(symbol):
+@st.cache_resource(show_spinner=False)
+def _last_good():
+    """Latest successful peer sets and rows. Outlives the timed caches until the app restarts."""
+    return {"sets": {}, "rows": {}}
+
+
+def _load_peer(symbol):
+    """Return (row, problem, stale). Keep the last good row when a refresh fails."""
+    saved = _last_good()["rows"]
     try:
         row = _peer_record(symbol)
-        return row if peer_ratio_count(row) >= 3 else None
+        if peer_ratio_count(row) < 3:
+            raise UnusablePeer("has too few comparable ratios")
+        if distorted_peer(row):
+            raise UnusablePeer("was left out because its margin or growth figures are distorted")
+    except UnusablePeer as exc:
+        return None, f"{symbol} {exc}.", False
     except Exception as exc:
-        LOG.info("Skipping peer %s: %s", symbol, exc)
-        return None
+        LOG.info("Peer %s unavailable: %s", symbol, exc)
+        if symbol in saved:
+            return saved[symbol], None, True
+        return None, f"Could not load data for '{symbol}'.", True
+    saved[symbol] = row
+    return row, None, False
 
 
-def _resolve_rows(ticker, info, minimum, target, preferred=()):
-    seen = {ticker.strip().upper()}
-    rows = []
-
-    def add(candidates):
-        pending = []
-        for raw in candidates:
-            symbol = str(raw).strip().upper() if isinstance(raw, str) else ""
-            if SYMBOL.fullmatch(symbol) and symbol not in seen:
-                seen.add(symbol)
-                pending.append(symbol)
-        while pending and len(rows) < target:
-            batch = pending[:min(4, target - len(rows))]
-            del pending[:len(batch)]
-            for row in pool.map(_valid_record, batch):
-                if row is not None and not distorted_peer(row):
-                    rows.append(row)
-
+def _load_peers(symbols):
     with ThreadPoolExecutor(max_workers=4) as pool:
-        add(preferred)
-        if len(rows) < target:
-            add(_leaders(yf.Industry, info.get("industryKey")))
-        if len(rows) < target:
-            add(_benchmarks(info, "industry", _INDUSTRY_PEERS))
-        if len(rows) < minimum:
-            add(_leaders(yf.Sector, info.get("sectorKey")))
-        if len(rows) < minimum:
-            add(_benchmarks(info, "sector", _SECTOR_PEERS, _MARKET_BENCHMARKS))
-    return rows
+        return dict(zip(symbols, pool.map(_load_peer, symbols)))
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
-def resolve_peers_universal(ticker: str, info: dict, min_peers: int = 2, target_peers: int = 4) -> list[str]:
-    """Resolve eligible symbols in order, widening to sector only below the minimum."""
-    minimum = max(1, min_peers)
-    rows = _resolve_rows(ticker, info, minimum, max(minimum, target_peers))
-    return [row["Ticker"] for row in rows]
+def _screen(query, size):
+    result = yf.screen(query, size=size, sortField="intradaymarketcap", sortAsc=False)
+    return result["quotes"]
+
+
+def _eligible(profile):
+    metrics = comparison_metrics(profile)
+    metrics["financial_institution"] = is_financial(profile.get("sector"), profile.get("industry"))
+    return peer_ratio_count(metrics) >= 3 and not distorted_peer(metrics)
+
+
+@st.cache_data(ttl=86400, max_entries=1024, show_spinner=False)
+def resolve_peers_universal(ticker: str) -> dict:
+    """Choose peers once a day. Failures raise, so they are never cached as an answer."""
+    return select_peers(ticker, peer_profile(ticker), screen=_screen, load=peer_profile, eligible=_eligible,
+                        fx_to_usd=lambda currency: statement_fx_rate(currency, "USD", []))
+
+
+PEER_RETRY_SECONDS = 120
 
 
 def parse_custom_peers(ticker, text):
@@ -1032,25 +987,39 @@ def parse_custom_peers(ticker, text):
     return list(dict.fromkeys(s for s in symbols if s and s != active))
 
 
-def peers_table(symbol, info, custom, issues):
+def peers_table(symbol, custom, issues):
+    """Return the peer rows and how they were chosen."""
     requested = parse_custom_peers(symbol, custom)
+    status = dict(reason="", confidence="custom", problems={}, incomplete=False)
     if requested:
         # A manual list is an override, even when only one symbol was supplied.
-        candidates = [s for s in requested if SYMBOL.fullmatch(s)]
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            rows = [row for row in pool.map(_valid_record, candidates) if row is not None]
-        loaded = {row["Ticker"] for row in rows}
-        issues.extend(f"Could not load data for '{s}'." for s in requested if s not in loaded)
-        return clean_peers(pd.DataFrame(rows))
-
-    # Only classification metadata belongs in the daily discovery cache key.
-    metadata = {key: info.get(key) for key in ("industryKey", "industry", "sectorKey", "sector")}
-    symbols = resolve_peers_universal(symbol, metadata)
-    rows = [r for s in symbols if (r := _valid_record(s)) is not None]
-    if len(rows) < 2:
-        # A daily selection may outlive its hourly data or a transient outage.
-        rows = _resolve_rows(symbol, metadata, 2, 4, symbols)
-    return clean_peers(pd.DataFrame(rows))
+        valid = [s for s in requested if SYMBOL.fullmatch(s)]
+        status["problems"] = {s: f"'{s}' is not a valid ticker." for s in requested if s not in valid}
+        status["reason"] = "You chose these peers. Reset restores the automatic selection."
+        symbols = valid
+    else:
+        saved = _last_good()["sets"]
+        try:
+            choice = saved[symbol] = resolve_peers_universal(symbol)
+        except Exception as exc:
+            LOG.warning("Peer selection unavailable for %s: %s", symbol, exc)
+            status["incomplete"] = True
+            choice = saved.get(symbol)
+            if choice is None:
+                issues.append("Peer data temporarily unavailable")
+                status.update(confidence="unavailable", reason=(
+                    "Peer data is temporarily unavailable, so the estimate excludes peers for now. "
+                    "This does not mean the company has no peers. Try again in a few minutes."))
+                return pd.DataFrame(), status
+        status.update(reason=choice["reason"], confidence=choice["confidence"])
+        symbols = choice["symbols"]
+        if status["incomplete"]:
+            status["reason"] += " Yahoo is unavailable, so this is the last saved peer set."
+    loaded = _load_peers(symbols)
+    status["problems"].update({s: problem for s, (_, problem, _) in loaded.items() if problem})
+    status["incomplete"] |= any(stale for *_, stale in loaded.values())
+    issues.extend(status["problems"][s] for s in (requested or symbols) if s in status["problems"])
+    return pd.DataFrame([row for row, *_ in loaded.values() if row]), status
 
 
 def annual_ratios(row, financial):
@@ -1337,10 +1306,8 @@ def get_stock_data(ticker_symbol, custom_peers="", wacc=.10, terminal_growth=.03
     results = forensic(years, market_cap if comparable else None, info.get("sector") or info.get("sectorKey"),
                        info.get("industry") or info.get("industryKey"))
     growth = reverse_dcf(fcf, market_cap, wacc, terminal_growth) if comparable or (fcf is not None and fcf <= 0) else "N/A (Currency Mismatch)"
-    peers = pd.DataFrame() if fund or unsupported else safe("Peer benchmarking", lambda: peers_table(symbol, info, custom_peers, issues), pd.DataFrame(), issues)
-    peer_note = ""
-    if not custom_peers.strip() and any(industry_rank(info, row) is None for row in peers.to_dict("records")):
-        peer_note = "The comparison includes broader benchmarks because industry coverage is limited."
+    peers, peer_status = ((pd.DataFrame(), {}) if fund or unsupported
+                          else peers_table(symbol, custom_peers, issues))
     eps = number(info.get("forwardEps"))
     trailing_eps = number(info.get("trailingEps"))
     for label, available in (("Annual financials", years), ("Price history", not prices["history"].empty),
@@ -1406,7 +1373,9 @@ def get_stock_data(ticker_symbol, custom_peers="", wacc=.10, terminal_growth=.03
         "financials": years, "forensics": results, "cash_flow_label": results["accrual_flag"], "free_cash_flow": fcf,
         "reverse_dcf": growth, "wacc": wacc, "terminal_growth": terminal_growth,
         "earnings_calendar": calendar,
-        "price_action": prices, "peers": peers, "peers_resolved": True, "peer_note": peer_note,
+        "price_action": prices, "peers": peers, "peers_resolved": True, "peer_note": peer_status.get("reason", ""),
+        "peer_confidence": peer_status.get("confidence"), "peer_problems": peer_status.get("problems", {}),
+        "peers_retry_at": time.time() + PEER_RETRY_SECONDS if peer_status.get("incomplete") else None,
         "sectorKey": info.get("sectorKey"), "filings": sec, "news": news,
         "analyst_targets": targets,
         **ownership, "issues": sorted(set(issues)),

@@ -1485,8 +1485,8 @@ def starter_price(value, currency, *, decimals=2):
     return fmt_currency(value, symbols.get(currency, f"{currency} " if currency else ""), decimals=decimals)
 
 
-def blend_lines(valuation, currency):
-    """Print enough precision to reproduce the headline cent without rounding model inputs."""
+def blend_lines(valuation, currency, exact=True):
+    """Print enough precision to reproduce the headline cent, or rounded figures when not exact."""
     from decimal import Decimal
     parts = valuation["components"]
     fair = valuation["blended_fair_value"]
@@ -1496,6 +1496,8 @@ def blend_lines(valuation, currency):
         shown = sum(Decimal(w) * Decimal(v) for w, v in zip(weights, values)) / 100
         if fair is None or f"{shown:.2f}" == f"{fair:.2f}":
             break
+    if not exact:
+        weights, digits = [f"{p['weight'] * 100:.0f}" for p in parts], 2
     weights_line = "   /   ".join(f"{p['name']} {w}%" for p, w in zip(parts, weights))
     inputs = "   ·   ".join(f"{p['name']} {starter_price(p['value'], currency, decimals=digits)}" for p in parts)
     return "Effective weights   " + weights_line, "Inputs   " + inputs
@@ -1958,6 +1960,9 @@ def build_proactive_signals(canonical_metrics, fii_summary, insider_summary, ris
     return cards[:3]
 
 
+PEER_PREMIUM = 1.1  # Smaller gaps to the peer median are noise, not a weakness.
+
+
 def build_swot_analysis(data, peer_summary=None, risk_diff_result=None, insider_summary=None, fii_summary=None) -> dict:
     """Return (takeaway, implication) pairs. Never pad a quadrant with unsupported claims."""
     from scorecard import scorecard
@@ -1972,9 +1977,9 @@ def build_swot_analysis(data, peer_summary=None, risk_diff_result=None, insider_
     rows, columns, winners = snapshot_peers(data, peer_summary)
     _, medians = compute_peer_winners_and_averages(metrics, rows[1:])
 
-    def above(key):
+    def above(key, gap=PEER_PREMIUM):
         value, typical = metrics.get(key), medians.get(key)
-        return (typical is not None and valid_peer_value(value, key) and value > typical
+        return (typical is not None and valid_peer_value(value, key) and value > typical * gap
                 and format_peer_ratio(value, key) != format_peer_ratio(typical, key))
 
     strengths, weaknesses, opportunities, threats = [], [], [], []
@@ -2068,7 +2073,7 @@ def build_swot_analysis(data, peer_summary=None, risk_diff_result=None, insider_
         weaknesses.append(("Higher EV/EBITDA than peers", "The valuation leaves less room for weaker operating earnings."))
     elif "P/S" in columns and above("P/S"):
         weaknesses.append(("Higher P/S than peers", "Investors pay more for each dollar of sales than the peer median."))
-    if above("Debt / Equity") and leverage > medians["Debt / Equity"] * 1.1:
+    if above("Debt / Equity"):
         if cash is not None and debt is not None and cash > debt:
             weaknesses.append(("Higher gross leverage", "Despite net cash, the company has higher gross debt relative to equity than peers."))
         else:
