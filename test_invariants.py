@@ -177,8 +177,8 @@ def test_turnaround_breakout():
     assert metrics["annual_net_income"] == annual["net_income"] == -80e6
     assert metrics["current_net_income"] == 500e6 and metrics["current_net_margin"] == 25
     assert metrics["cash_flow_strength"] == "Cash-backed"
-    pitch = analyzer.plain_summary(prepared, None)
-    assert "currently unprofitable" not in pitch and "25.0%" not in pitch and "returned to profit" in pitch, pitch
+    pitch = " ".join(analyzer.build_executive_thesis(prepared)["thesis_lines"])
+    assert "slipped to a loss" not in pitch and "25.0%" not in pitch and "returned to profit" in pitch, pitch
     assert not prepared["headline"]["is_cashflow_outlier"] and prepared["headline"]["fair"] > 0
     assert not ui.header_archetype("  INDUSTRIALS ", data["sector"])
     assert ui.header_archetype("Cash Compounder", data["sector"]) == "Cash Compounder"
@@ -194,7 +194,7 @@ def test_turnaround_breakout():
     assert analyzer.canonical_metrics(stale)["current_net_income"] == -80e6 and not model.high_growth(stale)
     loss = dict(data, ttm_net_income=-1e6, financials=[dict(annual, net_income=50e6)])
     assert analyzer.canonical_metrics(loss)["cash_flow_strength"] == "Net Loss"
-    assert "currently unprofitable" in analyzer.plain_summary(loss, None) and not model.high_growth(loss)
+    assert "slipped to a loss" in str(analyzer.build_executive_thesis(analyzer.prepare_snapshot(loss))["thesis_lines"]) and not model.high_growth(loss)
 
 
 def test_high_growth():
@@ -375,6 +375,17 @@ def test_bank_peers():
     check_exports(other)
 
 
+def check_thesis(thesis):
+    """Four or five complete lines that open and close on the stance, with no placeholders."""
+    lines = thesis["thesis_lines"]
+    assert 4 <= len(lines) <= 5, lines
+    assert lines[0].startswith(thesis["stance"] + ": ") and lines[-1].startswith("Bottom line: " + thesis["stance"])
+    for line in lines:
+        assert line.endswith(".") and len(line) <= 520 and not re.search(r"  |\.\.|[ ,;:]\.(?!\d)", line), line
+        assert not re.search(r"\b(N/A|None|nan|null|Unknown value)\b|risk is .{0,40}risk\.|insufficient", line, re.I), line
+    return lines
+
+
 def check_exports(data, **context):
     from io import BytesIO
     from pypdf import PdfReader
@@ -384,8 +395,8 @@ def check_exports(data, **context):
     assert all(len(group) <= 3 and all(group) and len(set(group)) == len(group) for group in swot.values())
     for group in swot.values():
         for lead, detail in group:
-            assert 2 <= len(lead.split()) <= 4 and len(lead + detail) <= 112
-            assert detail.endswith(".") and " vs. " not in detail and not re.search(r"\d", detail)
+            assert 2 <= len(lead.split()) <= 4 and len(lead + detail) <= 140 and not re.search(r"\d", lead)
+            assert detail.endswith(".") and " vs. " not in detail
     clean(swot)
     assert "DON'T BUY" not in str(swot).upper()
     fcf = model.annual_fcf(data)
@@ -440,13 +451,13 @@ def check_exports(data, **context):
     assert "Peer comparison" in text[1] and "Smart money snapshot" in text[2]
     check_core_ratios(data, text[1])
     check_peer_exports(data, text[1], context.get("peer_summary"))
-    pitch = brief["pitch"]
     check_report_language(brief)
+    if data.get("financials") or data.get("price"):
+        assert swot["weaknesses"] and swot["threats"], swot
     if swot["threats"]:
         assert "Insufficient evidence" not in text[2].split("Threats", 1)[1].split("Annual dividend", 1)[0]
-    assert len(re.split(r"(?<=[.!?])\s+", re.sub(r"\b(Inc|Ltd|Corp|Co|Jr|plc)\.", r"\1", pitch, flags=re.I))) == 3 and len(pitch) <= 420, pitch
-    assert len(re.findall(r"\d+(?:\.\d+)?%?", pitch)) <= 2, pitch
-    assert " ".join(pitch.split()) in " ".join(text[2].split()), pitch
+    for line in check_thesis(brief["thesis"]):
+        assert " ".join(line.split()) in page, line
     check_fair_value(data, text[0])
     return swot
 
@@ -977,12 +988,12 @@ def test_signed_flows_and_titles():
         assert re.fullmatch(r"FAKE_OUTFLOW_EquityInsight_AI_Report_\d{4}-\d{2}-\d{2}\.pdf",
                             st.download_button.call_args.kwargs["file_name"])
         assert pdf_call.call_args.args[0]["canonical_metrics"] is snapshot["canonical_metrics"]
-    assert not swot["threats"]
+    assert "Foreign fund outflows" not in dict(swot["threats"])
     for signal, flow, flagged in [("Moderate Foreign Selling", -1, True), ("Heavy Foreign Selling", -1, True),
                                   ("Heavy Foreign Selling", 1, False), ("Neutral / Holding", -20e9, True),
                                   ("Neutral / Holding", -19.99e9, False), ("Mixed / Rotating", 0, False)]:
         result = analyzer.build_swot_analysis(data, fii_summary=dict(net_fii_flow_usd=flow, sentiment_signal=signal))
-        assert bool(result["threats"]) == flagged
+        assert ("Foreign fund outflows" in dict(result["threats"])) == flagged
         if signal == "Neutral / Holding":
             assert "selling" not in str(result["threats"]).lower()
 
@@ -1027,38 +1038,12 @@ def test_peer_navigation():
         assert params == {"ticker": "BE", "from": "JPM"}
 
 
-def test_business_opening():
-    def opening(summary):
-        return analyzer._business_sentence({"info": dict(longBusinessSummary=summary, longName="Acme Corp",
-                                                        industry="Medical Devices", sector="Healthcare")})
-
-    vrt = opening("Vertiv Holdings Co, together with its subsidiaries, designs, manufactures, and services "
-                  "critical digital infrastructure technologies and life cycle services for data centers, "
-                  "communication networks, and commercial and industrial environments in the Americas, "
-                  "the Asia Pacific, and Europe, the Middle East, and Africa.")
-    assert "critical digital infrastructure technologies" in vrt and "subsidiaries" not in vrt, vrt
-    assert len(vrt) <= 195 and not vrt.endswith("manufactures."), vrt
-
-    acme = "Acme Corp develops, produces, and markets specialized medical imaging devices for hospitals"
-    assert opening(acme + " across Europe, Asia, and North America.") == acme + "."
-    assert opening(acme + " including " + "specialized equipment " * 10 + ".") == acme + "."
-    assert opening(acme.replace("Corp", "Corp and its subsidiaries") + " worldwide, .") == acme + "."
-    assert opening(acme + " and was founded in 1990.") == acme + "."
-    fallback = "Acme Corp operates in the Medical Devices industry within the Healthcare sector."
-    for fragment in ["Acme Corp sells tools.", acme + " and.", acme + ", manufactures.",
-                     acme + ", distributes.", "Acme Corp " + "makes " * 48 + "X."]:
-        assert opening(fragment) == fallback, fragment
-
-
 def check_report_language(brief):
-    pitch, groups, data = brief["pitch"], brief["swot"], brief["data"]
-    metrics = brief["canonical_metrics"]
-    if "net margin" in pitch.lower():
-        shown = analyzer.format_peer_ratio(metrics["Net Margin (%)"], "Net Margin (%)")
-        assert shown != "N/A" and shown in pitch, (shown, pitch)
-    if "watch " in pitch:
-        assert groups["threats"] and pitch.endswith("watch " + groups["threats"][0][0].lower() + "."), pitch
-    if model.OUTLIER in pitch:
+    pitch, groups, data = " ".join(brief["thesis"]["thesis_lines"]), brief["swot"], brief["data"]
+    if groups["threats"]:
+        lead, detail = groups["threats"][0]
+        assert f"The main risk is {lead}. {detail}".lower() in pitch.lower(), pitch
+    if brief["valuation"]["is_cashflow_outlier"]:
         assert "Unusual cash flow" in dict(groups["threats"])
     if model.is_financial(data.get("sector"), data.get("industry")):
         assert not re.search(r"each sale|absorb some cost increases|thin equity cushion|higher leverage",
@@ -1078,7 +1063,7 @@ def test_report_consistency():
         check_report_language(brief)
         metrics, groups = brief["canonical_metrics"], brief["swot"]
         assert metrics["current_net_margin"] == 32.5 and metrics["Net Margin (%)"] == 31.3
-        assert "31.3%" in brief["pitch"] and "32.5%" not in brief["pitch"]
+        assert "31.3%" in str(brief["thesis"]["thesis_lines"])
         assert groups["threats"] and "Modest margin compression" in dict(groups["weaknesses"])
         assert metrics["Debt / Equity"] is None
         thesis = analyzer.build_executive_thesis(brief["data"])
@@ -1094,35 +1079,91 @@ def test_report_consistency():
                                                   comparison_metrics={"ROE (%)": 12}))
         assert metrics["ROE (%)"] is None and metrics["Debt / Equity"] is None
     empty = analyzer._brief({})
-    assert not empty["swot"]["threats"] and "watch" not in empty["pitch"]
+    assert not empty["swot"]["threats"] and "main risk" not in str(empty["thesis"]["thesis_lines"])
 
 
-def test_elevator_pitch():
-    for ticker, name, activity, margin in [
-        ("MSFT", "Microsoft", "develops software for businesses", 35),
-        ("WMT", "Walmart", "runs retail stores and supermarkets", 3),
-        ("JPM", "JPMorgan Chase", "provides banking services to households", 25),
-        ("AAPL", "Apple", "designs consumer electronics and software", 12),
-        ("SYNTH", "Synthetic", "", -5),
-    ]:
-        data = dict(ticker=ticker, name=name, sector="Banks" if ticker == "JPM" else "Technology",
-                    industry="Services", price=100, total_cash=10, total_debt=4,
-                    financials=[dict(revenue=100, net_income=margin, cfo=20, capex=5, equity=12, assets=100)],
-                    business_profile=f"{name} Inc., together with its subsidiaries, {activity}. It was founded in 1900." if activity else "")
-        pitch = analyzer._brief(data)["pitch"]
-        assert len(re.split(r"(?<=[.!?])\s+", re.sub(r"\b(Inc|Ltd|Corp|Co|Jr|plc)\.", r"\1", pitch, flags=re.I))) == 3 and len(pitch) <= 420, pitch
-        assert len(re.findall(r"\d+(?:\.\d+)?%?", pitch)) <= 2, pitch
-        assert pitch.startswith(name) and (activity or "operates in the Services industry") in pitch, pitch
-        assert "subsidiaries" not in pitch and "1900" not in pitch
-    brief = analyzer._brief(dict(data, sector="Banks", currency="USD", financial_currency="JPY", analyst_targets={"mean": 484}))
+def test_thesis_warnings():
+    brief = analyzer._brief(dict(ticker="SYNTH", price=100, sector="Banks", currency="USD", financial_currency="JPY",
+                                 financials=[dict(revenue=100, net_income=-5, equity=12, assets=100)],
+                                 analyst_targets={"mean": 484}))
+    thesis = " ".join(brief["thesis"]["thesis_lines"])
     assert brief["metrics"]["Verdict"] == "Undervalued"
-    assert model.OUTLIER in brief["pitch"] and "384" not in brief["pitch"]
+    assert "left out the DCF" in thesis and "provisional" in thesis
     assert "currencies differ" in brief["valuation"]["warning"]
-    scan = {"top_risks": [{"headline": "Tariffs could raise component costs"}]}
-    pitch = analyzer.plain_summary(data, 15, scan=scan)
-    assert "watch tariff exposure" in pitch and "below our estimate" in pitch
     assert not model.valuation_warning({}, 1.5)
     assert "share count" in model.valuation_warning(dict(price=100, shares_outstanding=5, market_cap=2000), 2)
+
+
+def _row(year, revenue, income, **fields):
+    return dict(fiscal_date=f"{year}-12-31", revenue=revenue, net_income=income, **fields)
+
+
+def test_swot_and_thesis_by_type():
+    """Every ticker type gets sourced weaknesses, threats and a complete thesis without a network or AI call."""
+    peers = [{"Ticker": t, "Forward P/E": 22, "Trailing P/E": 30, "Operating Margin (%)": 30, "Net Margin (%)": 25,
+              "Rev Growth YoY (%)": 25, "ROE (%)": 18, "Debt / Equity": .5} for t in "AB"]
+    base = dict(price=100, peers_resolved=True, peers=peers, trailing_eps=4, forward_eps=5, eps_basis="Forward EPS",
+                trailing_pe=25, shares_outstanding=10e9, market_cap=1e12, analyst_targets={"mean": 110})
+    mega = dict(base, ticker="MEGA", name="Mega Corp", sector="Technology", industry="Software", currency="USD",
+                financial_currency="USD", rev_growth_yoy=.17, total_cash=60e9, total_debt=50e9, dividend_rate=.8,
+                financials=[_row(2025, 80e9, 28e9, operating_income=36e9, cfo=40e9, capex=26e9, equity=100e9, assets=200e9,
+                                 debt=50e9, true_debt_to_equity=.3),
+                            _row(2024, 70e9, 24e9, cfo=35e9, capex=15e9, equity=90e9, assets=180e9, true_debt_to_equity=.3)])
+    foreign_bank = dict(base, ticker="BANK.L", name="Bank plc", sector="Financial Services", industry="Banks - Diversified",
+                        currency="GBP", financial_currency="USD", fx_to_quote_currency=.8, rev_growth_yoy=.06, comparison_metrics={"ROE (%)": 14},
+                        financials=[_row(2025, 60e9, 20e9, equity=60e9, assets=1e12), _row(2024, 58e9, 18e9, equity=60e9, assets=1e12)])
+    foreign = dict(mega, ticker="7000.T", name="Kaisha", currency="JPY", financial_currency="JPY",
+                   sector="Consumer Cyclical", industry="Auto Manufacturers", financials=[
+                       _row(2025, 80e9, 28e9, operating_income=36e9, cfo=40e9, capex=2e9, equity=100e9, assets=200e9)])
+    burning = dict(base, ticker="BURN", name="Burn Inc.", sector="Consumer Cyclical", industry="Auto Manufacturers",
+                   currency="USD", financial_currency="USD", trailing_eps=-3, forward_eps=-2, trailing_pe=None,
+                   rev_growth_yoy=.1, total_cash=4e9, total_debt=1e9,
+                   financials=[_row(2025, 5e9, -3e9, operating_income=-3e9, cfo=-1e9, capex=1e9, equity=5e9, assets=12e9)])
+    reit = dict(base, ticker="REIT", name="Rent Trust", sector="Real Estate", industry="REIT - Retail", currency="USD",
+                financial_currency="USD", dividend_rate=5, shares_outstanding=1e9, market_cap=100e9, total_cash=1e9, total_debt=30e9, ttm_ebitda=5e9, ttm_cfo=6e9,
+                financials=[_row(2025, 8e9, 1e9, operating_income=3e9, cfo=6e9, equity=40e9, assets=75e9)])
+    themes = [("AI execution and costs", "The 10-K raises this in 37% of its risk paragraphs, and AI costs could outrun the returns.")]
+    results = {}
+    for data, context in [(mega, dict(risk_themes=themes)), (mega, {}), (foreign_bank, {}), (foreign, {}), (burning, {}), (reit, {})]:
+        swot = check_exports(data, **context)
+        brief = analyzer._brief(data, **context)
+        lines = check_thesis(brief["thesis"])
+        assert len(lines) == 5, lines
+        if not context:
+            assert "10-K" not in str(swot) + " ".join(lines)
+        results[data["ticker"], bool(context)] = dict(swot["weaknesses"]), dict(swot["threats"]), " ".join(lines)
+    weak, threats, thesis = results["MEGA", True]
+    assert "65%" in weak["Heavy capital spending"] and next(iter(threats)) == "AI execution and costs", (weak, threats)
+    assert "main risk is AI execution and costs" in thesis and "heavy CapEx" in thesis.replace("Heavy", "heavy")
+    weak, threats, thesis = results["BANK.L", False]
+    assert "6.0% of assets" in weak["Thin capital ratio"] and {"Credit losses", "Currency translation"} <= set(threats)
+    assert "free cash flow" not in thesis.lower() and "ROE" in thesis
+    assert "Cyclical demand" in results["7000.T", False][1]
+    weak, threats, thesis = results["BURN", False]
+    assert "Operating at a loss" in weak and "2.0 years" in threats["Funding needs"] and "negative" in thesis
+    weak, threats, thesis = results["REIT", False]
+    assert "83% of operating cash flow" in weak["Thin dividend coverage"] and "Interest rate sensitivity" in threats
+    assert "net margin" not in thesis.split("The bull case")[0]
+    # Only genuinely missing data leaves the quadrants empty. Filing themes count as evidence.
+    assert not any(analyzer.build_swot_analysis({"ticker": "EMPTY"}).values())
+    assert analyzer.build_swot_analysis({"ticker": "EMPTY"}, risk_themes=themes)["threats"] == themes
+
+
+def test_risk_themes():
+    filler = ["Our business could be affected by many general matters that are difficult to predict in any year."] * 15
+    ai = ["Our investments in AI may not achieve the returns we expect and could harm our operating results over time."] * 5
+    rules = ["New regulations may increase our costs and could limit the way we sell products to our customers."] * 5
+    themes = risk_diff.rank_risk_themes(filler + ai + rules)
+    # Both topics take 20% of paragraphs, but regulation is boilerplate in most filings.
+    assert [lead for lead, _ in themes] == ["AI execution and costs", "Regulatory changes"] and "20%" in themes[0][1]
+    assert not risk_diff.rank_risk_themes(ai) and not risk_diff.rank_risk_themes([])
+    with patch.object(risk_diff, "sec_cik", return_value=None):
+        assert risk_diff.risk_factor_themes("BANK.L") == []
+    with patch.object(risk_diff, "sec_cik", return_value=1), patch.object(risk_diff, "_history", side_effect=requests.Timeout):
+        assert risk_diff.risk_factor_themes("SLOW") == []
+    with patch.object(risk_diff, "sec_cik", return_value=1), \
+            patch.object(risk_diff, "_history", return_value={"recent": {"form": ["20-F"]}}):
+        assert risk_diff.risk_factor_themes("ADR") == []
 
 
 def test_valuation_context():
@@ -1212,7 +1253,7 @@ def test_gap_and_gates():
         expected = "CAUTION" if step <= -10 else "ATTRACTIVE" if step >= 10 else "WAIT"
         assert brief["canonical_metrics"]["verdict"] == expected
         assert brief["metrics"]["Verdict"] == analyzer.classify_valuation(step)["label"]
-        assert {"CAUTION": "above our estimate", "ATTRACTIVE": "below our estimate", "WAIT": "reasonably priced"}[expected] in brief["pitch"]
+        assert check_thesis(brief["thesis"])[0].count("upside" if step > 0 else "downside" if step < 0 else "no meaningful change") == 1
         assert ("Below fair value" in str(brief["swot"]["opportunities"])) == (step >= 10)
         assert ("Above fair value" in str(brief["swot"]["weaknesses"])) == (step <= -10)
     data = dict(price=100, financials=[dict(cfo=100, capex=20, revenue=300, net_income=50)],
@@ -1519,14 +1560,17 @@ def test_ampersand_tickers():
     check_exports(dict(ticker="M&M.NS"))
 
 
-def test_verdict_spread_context():
-    def card(values, agreement=model.ESTIMATES_FAR_APART):
-        parts = [dict(name=n, value=v, weight=w) for n, v, w in values]
-        return ui.estimate_spread_context(dict(currency="USD", headline=dict(agreement_level=agreement, components=parts)))
-    apart = [("DCF", 169.54, .4), ("Comps", 717.76, .4), ("Consensus", 635.32, .2)]
-    assert "Estimates are far apart: $169.54 to $717.76" in card(apart)
-    assert "$635.32 to $717.76" in card([("DCF", 169.54, 0), *apart[1:]])  # Unused methods don't count.
-    assert not card(apart, "Estimates are close") and not card(apart[:1]) and not ui.estimate_spread_context({})
+def test_verdict_card_is_clean():
+    data = analyzer.prepare_snapshot(dict(ticker="ME", name="Me", price=100, currency="USD", forward_eps=5,
+        peers_resolved=True, peers=[{"Ticker": t, "Forward P/E": 40} for t in "AB"], analyst_targets={"mean": 90}))
+    valuation = data["headline"]
+    assert valuation["agreement_level"] == model.ESTIMATES_FAR_APART
+    card = ui.scorecard_html(data)
+    assert "far apart" not in card and "$200.00" not in card and "Verdict" in card
+    # The individual estimates stay in the fair value breakdown.
+    with patch.object(ui, "st") as display:
+        ui.estimate_breakdown(valuation, lambda v: ui.starter_price(v, "USD"))
+    assert "$200.00" in str(display.mock_calls) and "$90.00" in str(display.mock_calls)
 
 
 def test_display_polish():
@@ -1711,7 +1755,7 @@ def test_proactive_signals():
 def test_research_status():
     peers = ([{}, {"Trailing P/E": 20}, {"Trailing P/E": math.nan}], ["Trailing P/E"], {})
     with patch.object(ui.st, "html") as render:
-        for scan, expected in [({}, "not scanned yet"), (dict(notice="No filing"), "unavailable"),
+        for scan, expected in [({}, "changes not scanned yet"), (dict(notice="No filing"), "unavailable"),
                                (dict(top_risks=[], risk_notice="Missing Item 1A"), "partially scanned"),
                                (dict(top_risks=[], top_opportunities=[]), "ready")]:
             ui.research_status(dict(price=100, financials=[{}]), scan, peers)
@@ -1721,8 +1765,8 @@ def test_research_status():
         fetch.safe("SEC EDGAR filings", lambda: 1 / 0, [], failure)
         for forms, issues, expected in [
                 (["20-F", "6-K"], [], "files 20-F, not a 10-K"), ([], [], "no SEC filings found"),
-                ([], failure, "SEC filings unavailable"), (["8-K", "10-K"], [], "10-K not scanned yet"),
-                (["8-K"], [], "10-K not scanned yet")]:  # A busy filer's 10-K can fall off the recent list.
+                ([], failure, "SEC filings unavailable"), (["8-K", "10-K"], [], "10-K changes not scanned yet"),
+                (["8-K"], [], "10-K changes not scanned yet")]:  # A busy filer's 10-K can fall off the recent list.
             ui.research_status(dict(price=100, filings=[dict(form=f) for f in forms], issues=issues), {}, peers)
             assert expected in render.call_args.args[0], render.call_args.args[0]
         ui.research_status({}, {}, peers)
@@ -2024,8 +2068,6 @@ def test_report_guardrails():
     forward = dict(trailing, forward_eps=4, peers=[{"Forward P/E": 20}])
     assert model.compute_blended_fair_value(forward, None, True)["components"][1]["value"] == 80
     assert analyzer.fiscal({"fiscal_date": "unknown"}) == "FY N/A"
-    assert "Example Inc.," in analyzer._business_sentence(dict(base, business_profile=
-        "Example Inc., through its subsidiaries, manufactures specialized tools for factories."))
     for ratio in (1, 1.1, 1.2):
         stock = dict(base, financials=[dict(equity=100, true_debt_to_equity=ratio)],
                      trailing_pe=19, ev_ebitda=12)
@@ -2201,7 +2243,7 @@ def offline():
     test_curated_peers()
     test_peer_fallbacks()
     test_ampersand_tickers()
-    test_verdict_spread_context()
+    test_verdict_card_is_clean()
     test_display_polish()
     test_peer_editor()
     test_fund_sections()
@@ -2211,9 +2253,10 @@ def offline():
     test_canonical_peers()
     test_signed_flows_and_titles()
     test_peer_navigation()
-    test_business_opening()
     test_report_consistency()
-    test_elevator_pitch()
+    test_thesis_warnings()
+    test_swot_and_thesis_by_type()
+    test_risk_themes()
     test_valuation_context()
     test_size_and_rival_rules()
     test_blend_transparency()

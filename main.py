@@ -34,11 +34,11 @@ from scorecard import fair_value_rule, factor_columns, LABELS, NOTE, scorecard
 from analyzer import classify_valuation, fiscal, VALUATION_THRESHOLD
 from analyzer import blend_lines, build_proactive_signals, build_smart_money_verdict, prepare_snapshot, format_company_title, valid_peer_value, _entry_targets
 from dcf_model import fmt_signed_currency, trend_amounts
-from dcf_model import ESTIMATES_FAR_APART, capex_intensity, capex_note, dcf_inputs_line, peer_exclusion_note, screen_peers
+from dcf_model import capex_intensity, capex_note, dcf_inputs_line, peer_exclusion_note, screen_peers
 from analyzer import build_dollar_of_sales_breakdown, starter_price, kpi_statuses, build_executive_thesis, sales_margin, core_ratio_values, CASH_NOT_USED
 from analyzer import rival_scorecard, peer_is_winner, peer_snapshot, MULTIPLES, format_peer_ratio
 from analyzer import statement_periods, quarter_label, SAFETY_LABEL, SAFETY_MATH, SAFETY_HELP, safety_price
-from analyzer import build_top_drivers, recent_activity, disclosures, build_swot_analysis, plain_summary
+from analyzer import build_top_drivers, recent_activity, disclosures, build_swot_analysis
 from data_fetcher import statement_fcf, verify_yahoo_symbol
 from analyzer import generate_hybrid_report, research_pdf
 from dcf_model import forward_fcf, growth_ceiling, wacc_floor, default_dcf_rates, fmt_currency, solve_implied_growth_rate, build_dcf_sensitivity_grid, run_forward_dcf
@@ -1114,8 +1114,8 @@ def ai_badge(source, label="Gemini Summary"):
             f'{escape(label)}</span> · ')
 
 
-def executive_thesis(data, pitch=None, threats=None):
-    thesis = build_executive_thesis(data, threats)
+def executive_thesis(data, swot=None):
+    thesis = build_executive_thesis(data, swot)
     valuation_badge = classify_valuation(thesis["upside_pct"])
     ticker, stance = data["ticker"], thesis["stance"]
     color = {"BUY": THEME["emerald"], "SELL": THEME["rose"]}.get(stance, THEME["text"])
@@ -1140,7 +1140,8 @@ def executive_thesis(data, pitch=None, threats=None):
         with st.spinner("Sharpening thesis..."):
             result = polish_executive_thesis(ticker, thesis, data["canonical_metrics"])
             cache[key] = dict(result, pitch_inputs=fingerprint)
-    text = result["text"] if result and result["source"] == "ai" else pitch or " ".join(original)
+    lines = [result["text"]] if result and result["source"] == "ai" else original
+    text = "".join(f'<p style="margin:0 0 8px">{escape(line)}</p>' for line in lines)
     badge = ""
     if result and result["source"] == "ai":
         action.empty()
@@ -1155,7 +1156,7 @@ def executive_thesis(data, pitch=None, threats=None):
             <small style="color:{valuation_badge['color']}">{valuation_badge['label']}</small>
             <small style="color:{THEME['muted']}">{thesis['conviction_label']}</small>
           </div>
-          {escape(text)}
+          {text}
           <div style="margin-top:8px;color:{THEME['muted']};font-size:12px;line-height:16px">
             {badge}Model-based research view derived from app metrics · Not personalized investment advice
           </div>
@@ -1217,18 +1218,6 @@ def value_rule_html(data, label="Estimated fair value"):
       </div>"""
 
 
-def estimate_spread_context(data):
-    """Qualify the verdict when the methods behind the blended value disagree widely."""
-    headline = data.get("headline") or {}
-    if headline.get("agreement_level") != ESTIMATES_FAR_APART:
-        return ""
-    values = [p["value"] for p in headline.get("components") or [] if p.get("weight") and p.get("value")]
-    if len(values) < 2:
-        return ""
-    low, high = (starter_price(v, data.get("currency")) for v in (min(values), max(values)))
-    return f'<div class="ei-range">{escape(ESTIMATES_FAR_APART)}: {escape(low)} to {escape(high)}</div>'
-
-
 def scorecard_html(data):
     card = scorecard(data)
     palette = {"Positive": THEME["emerald"], "Weak": THEME["rose"]}
@@ -1247,7 +1236,7 @@ def scorecard_html(data):
     tones = {"Current Share Price": THEME["text"], "Estimated Fair Value": THEME["gold"]}
     if card["quote"]["Estimated Fair Value"] == "N/A":
         tones["Estimated Fair Value"] = THEME["muted"]
-    context = {"Current Share Price": share_price_context(data), "Verdict": estimate_spread_context(data)}
+    context = {"Current Share Price": share_price_context(data)}
     quote = "".join(f'<div><small>{label}</small><strong style="--tone:{tones.get(label, verdict)}">{escape(value)}</strong>'
                     f'{context.get(label, "")}</div>' for label, value in card["quote"].items())
     rows = ""
@@ -1292,10 +1281,10 @@ def executive(data, report, analyst, fii_summary=None):
     ticker = data["ticker"]
     context = dict(peer_summary=peers, risk_diff_result=scan,
                    insider_summary=cached_insider_filings(ticker, date.today()),
-                   fii_summary=fii_summary if fii_summary is not None else cached_fii(ticker, data.get("shares_outstanding")))
+                   fii_summary=fii_summary if fii_summary is not None else cached_fii(ticker, data.get("shares_outstanding")),
+                   risk_themes=cached_risk_themes(ticker))
     swot = build_swot_analysis(data, **context)
-    threats = swot["threats"]
-    with executive_thesis(data, plain_summary(data, valuation["upside"], threats=threats), threats):
+    with executive_thesis(data, swot):
         report_date = datetime.now(ZoneInfo("America/New_York")).date()
         st.download_button(
             "Export PDF Report", key="pack_pdf", type="secondary", icon=":material/download:",
@@ -2526,6 +2515,12 @@ def trade_table(rows):
         <tbody>{''.join(lines)}</tbody></table></div>""")
 
 
+@st.cache_data(ttl=3600, show_spinner="Reading 10-K risk factors...")
+def cached_risk_themes(symbol):
+    from risk_diff import risk_factor_themes
+    return risk_factor_themes(symbol)
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def cached_insider_filings(symbol, today):
     return insiders.insider_activity(symbol, today)
@@ -2792,7 +2787,7 @@ def research_status(data, scan, peers):
     filings = scan.get("filings") or []
     form = filings[0].get("form", "10-K") if filings else "10-K"
     if not scan:
-        status = "not scanned yet"
+        status = "changes not scanned yet"
     elif scan.get("notice") or "top_risks" not in scan:
         status = "unavailable"
     elif scan.get("risk_notice") or scan.get("initiative_notice"):

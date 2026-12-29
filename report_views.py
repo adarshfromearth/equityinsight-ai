@@ -494,7 +494,10 @@ def pdf(b):
         return text(LEFT, y, WIDTH, 64, shorten(report_text(profile), 400, placeholder="…"), body)
 
     def pitch(y):
-        return text(LEFT, heading(y, "Executive thesis"), WIDTH, 64, b["pitch"], body)
+        y = heading(y, "Executive thesis")
+        for line in b["thesis"]["thesis_lines"]:
+            y = text(LEFT, y, WIDTH, 48, line, body-.5) + 3
+        return y - 3
 
     def swot(y):
         # Two independent columns, as on the dashboard, so each group is only as tall as its points.

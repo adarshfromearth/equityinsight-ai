@@ -94,17 +94,23 @@ def _document(row, cik):
                 url=folder + name)
 
 
-def _filings(cik):
+def _domestic_rows(cik, wanted):
+    """Annual rows from recent filings, then older archives until enough 10-K periods appear."""
     history = _history(cik)
     rows = list(_annual_rows(history["recent"]))
     archives = history.get("files") or []
     for entry in archives[:_ARCHIVE_LIMIT]:
-        if len(_periods(rows, _BASE)) == 2:
+        if len(_periods(rows, _BASE)) >= wanted:
             break
         name = entry["name"]
         if not re.fullmatch(r"[\w.-]+\.json", name, re.I):
             raise ValueError("Invalid SEC archive name")
         rows.extend(_annual_rows(sec_json("https://data.sec.gov/submissions/" + name)))
+    return rows, archives
+
+
+def _filings(cik):
+    rows, archives = _domestic_rows(cik, 2)
 
     capped = len(archives) > _ARCHIVE_LIMIT and len(_periods(rows, _BASE)) < 2
     if capped:
@@ -529,3 +535,77 @@ def compare_risk_factors(ticker, cik=None):
                 new_opportunities=[c for c in bets if c["kind"] == "new"],
                 expanded_initiatives=[c for c in bets if c["kind"] == "modified"],
                 **{k: [c for c in changes if c["kind"] == k] for k in counts})
+
+
+# Each theme lists its pattern, typical share of risk paragraphs, label and consequence.
+# Typical shares are rounded medians across 18 large 10-K filings, with a 2% floor, so boilerplate ranks low.
+RISK_THEMES = (
+    (r"ai\b|artificial intelligence|machine learning", .04, "AI execution and costs",
+     "AI costs could outrun the returns"),
+    (r"data ?cent(?:er|re)s?|capacity|infrastructure", .06, "Capacity buildout",
+     "delays or idle capacity could hurt returns"),
+    (r"export (?:control|restriction|licen)|sanctions", .03, "Export restrictions",
+     "new limits could close off markets"),
+    (r"tariff|import dut|trade (?:war|restriction|polic|barrier)", .04, "Tariff exposure",
+     "higher import costs could squeeze margins"),
+    (r"geopolit|armed conflict|political (?:instability|unrest)", .03, "Geopolitical exposure",
+     "conflict could disrupt sales or production"),
+    (r"(?:limited|small) number of customers|(?:largest|major) customers?|customer concentration", .02,
+     "Customer concentration", "losing a major account would dent revenue"),
+    (r"supply chain|suppliers?|(?:single|sole).source", .10, "Supply disruptions",
+     "shortages could delay sales and raise costs"),
+    (r"cyber|ransomware|data breach|security (?:breach|vulnerabilit|incident)|unauthorized access", .08,
+     "Data security", "a breach could disrupt service and cost customers"),
+    (r"compet(?:e|itors?|ition|itive)\b", .15, "Competitive pressure", "rivals could take share or force price cuts"),
+    (r"regulat(?:ions?|ory|ors?)\b|legislat", .30, "Regulatory changes", "new rules could raise costs or limit products"),
+    (r"litigation|lawsuits?|legal proceedings?|antitrust", .10, "Legal and antitrust exposure",
+     "adverse rulings could bring fines or force changes"),
+    (r"patents?\b|intellectual property|loss of exclusivity", .05, "Patent and IP disputes",
+     "lost protection could open the door to rivals"),
+    (r"reimbursement|drug pric|medicare|clinical trial", .02, "Drug approval and pricing",
+     "trial setbacks or lower prices could cut sales"),
+    (r"exchange rates?|foreign currenc|currency fluctuat", .02, "Currency swings", "exchange rates could reduce reported profit"),
+    (r"credit (?:loss|risk|quality)|loan loss|delinquen|charge-off", .02, "Credit losses",
+     "more missed payments would reduce earnings"),
+    (r"interest rates?", .03, "Interest rate shifts", "rate moves could raise costs or squeeze income"),
+    (r"indebtedness|refinanc|covenants?|credit ratings?", .03, "Refinancing pressure", "costlier debt could limit cash for investment"),
+    (r"catastroph|hurricane|reinsur", .02, "Catastrophe losses", "severe events could wipe out underwriting profit"),
+    (r"climate|greenhouse|emissions?\b", .03, "Climate and emissions rules", "compliance or severe weather could raise costs"),
+    (r"tenants?\b|clients?\b.{0,30}(?:lease|rent)|occupancy|vacanc", .02, "Tenant demand", "vacancies would reduce property income"),
+    (r"commodity|raw materials?|oil and (?:natural )?gas prices|input costs?", .02, "Commodity costs",
+     "price swings could squeeze margins"),
+    (r"consumer (?:spending|demand|confidence)|economic (?:downturn|slowdown)|recession", .04, "Consumer demand",
+     "weaker spending could cut sales"),
+    (r"additional (?:capital|financing|funding)|history of (?:net )?losses|raise capital", .02, "Funding needs",
+     "raising capital could dilute shareholders"),
+    (r"labor\b|unions?\b|key personnel|skilled", .04, "Labor and hiring", "shortages or disputes could raise costs"),
+)
+_THREAT = re.compile(r"\b(?:could|may|might|would|adverse|harm|risk)", re.I)
+
+
+def rank_risk_themes(paragraphs, limit=2):
+    """Themes the filing stresses more than a typical 10-K does, as (label, sentence) pairs."""
+    risks = [p for p in paragraphs if len(p.split()) >= 12 and _THREAT.search(p)]
+    if len(risks) < 10:
+        return []
+    ranked = []
+    for pattern, typical, label, effect in RISK_THEMES:
+        hits = sum(bool(re.search(r"\b(?:" + pattern + ")", p, re.I)) for p in risks)
+        share = hits / len(risks)
+        if hits >= 3 and share >= .05:
+            # The constant keeps rare topics from ranking first on a handful of mentions.
+            ranked.append((share / (typical + .04), label,
+                           f"The 10-K raises this in {share:.0%} of its risk paragraphs, and {effect}."))
+    ranked.sort(key=lambda r: -r[0])
+    return [(label, sentence) for _, label, sentence in ranked[:limit]]
+
+
+def risk_factor_themes(ticker):
+    """Structured themes from Item 1A of the latest 10-K. Empty for companies that do not file one."""
+    try:
+        cik = int(sec_cik(ticker.strip().upper()) or 0)
+        latest = _periods(_domestic_rows(cik, 1)[0], _BASE)[:1] if cik else []
+        filing = _document(latest[0], cik) if latest else None
+        return rank_risk_themes(_read(filing["url"])["1A"]) if filing else []
+    except (requests.RequestException, AttributeError, ValueError, KeyError, TypeError, IndexError):
+        return []

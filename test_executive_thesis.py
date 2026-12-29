@@ -36,7 +36,8 @@ class ThesisTests(unittest.TestCase):
             thesis = analyzer.build_executive_thesis(snapshot(upside))
             self.assertEqual(thesis["stance"], stance)
             self.assertEqual(thesis["upside_pct"], upside)
-            self.assertEqual(thesis["thesis_lines"][0], "Acme Inc. designs, manufactures, and sells trucks.")
+            self.assertTrue(thesis["thesis_lines"][0].startswith(f"{stance}: Acme Inc."))
+            self.assertTrue(thesis["thesis_lines"][-1].startswith(f"Bottom line: {stance}"))
         self.assertEqual(analyzer.build_executive_thesis(snapshot(debt=3))["stance"], "HOLD")
         self.assertEqual(analyzer.build_executive_thesis(snapshot(0, -4, -5))["stance"], "SELL")
 

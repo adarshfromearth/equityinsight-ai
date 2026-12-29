@@ -1,7 +1,7 @@
 """Deterministic financial language and evidence synthesis, with no network access."""
 from collections import Counter
 from display_text import is_missing, signed_percent
-from news_summary import compact_dollars, thesis_amounts
+from news_summary import thesis_amounts
 from statistics import median
 from data_fetcher import fund_label, FUND_NOTICE, price_to_book, statement_fcf, annual_ratios, forward_pe_multiple, valid_peer_value
 import dcf_model
@@ -1518,92 +1518,175 @@ def kpi_statuses(facts, upside):
 
 
 
-_BUSINESS_LIMIT = 195
-_DANGLING_END = re.compile(
-    r"\b(?:designs|manufactures|develops|provides|offers|produces|services|sells|markets|"
-    r"and|or|of|in|for|to|with|the|a|an|through|via|across|including|by|from|on|at)$"
-    r"|,\s*[^\s,]+$", re.I)
+def _lead_phrase(lead):
+    """Lowercase a SWOT heading for use mid-sentence, keeping acronyms."""
+    return " ".join(w if len(w) > 1 and w.isupper() else w.lower() for w in lead.split())
 
 
-def _clean_business_opening(sentence):
-    sentence = re.sub(r",? (?:together with|and) its subsidiaries\b,?", "", sentence, flags=re.I)
-    sentence = re.split(
-        r"\b(?:and )?(?:was founded|(?:is )?headquartered|(?:was )?incorporated in)\b"
-        r"|\b(?:in|across) (?:the )?(?:Americas|United States|North America|South America|"
-        r"Europe|Asia|Africa|Australia|Middle East)\b(?=,| and |[ ,]*$)"
-        r"|\b(?:worldwide|internationally)[ ,]*$", sentence, flags=re.I)[0]
-    sentence = re.sub(r"\s+([,;])", r"\1", sentence).strip(" ,;")
-    if len(sentence) < _BUSINESS_LIMIT:
-        return sentence
-
-    # Keep the longest complete prefix, counting the final period in the limit.
-    modifiers = re.finditer(r"; | (?:across|in the|through its|via|including|such as) ", sentence, re.I)
-    for match in reversed(list(modifiers)):
-        prefix = sentence[:match.start()].rstrip(" ,;")
-        if 70 <= len(prefix) < _BUSINESS_LIMIT and not _DANGLING_END.search(prefix):
-            return prefix
-
-    # A trailing "for A, B, and C" list can be reduced to its first audience.
-    audience = re.search(r"\bfor [^,;]+(?=, [^,;]+(?:, [^,;]+)*, and [^,;]+$)", sentence, re.I)
-    if audience and 70 <= audience.end() < _BUSINESS_LIMIT:
-        return sentence[:audience.end()]
-    return ""
+def _sentence(text):
+    return text[:1].upper() + text[1:].rstrip(".") + "."
 
 
-def _business_sentence(data):
-    profile = data.get("business_profile") or data.get("longBusinessSummary") or (data.get("info") or {}).get("longBusinessSummary")
-    profile = " ".join(str(profile or data.get("business_summary") or "").split())
-    # Protect company suffixes while identifying sentence boundaries.
-    profile = re.sub(r"\b(Inc|Ltd|Corp|Co|Jr|plc)\.", r"\1∎", profile, flags=re.I)
-    profile = re.sub(r"\b(?:[A-Z]\.){2,}", lambda m: m[0].replace(".", ""), profile)
-    profile = re.sub(r"\bengages in the operation of\b", "operates", profile)
-    profile = re.sub(r", [^,]+ company, engages in the research and development, manufacturing, (?:commercializing, )?and sale of ",
-                     " develops, makes and sells ", profile)
-    for sentence in re.split(r"[.!?](?:\s+|$)", profile):
-        if re.search(r"[.!?$%]", sentence):
-            continue
-        opening = _clean_business_opening(sentence)
-        if (len(opening) >= 44 and len(opening.split()) >= 3
-                and not _DANGLING_END.search(opening) and len(re.findall(r"\d+", opening)) <= 1):
-            return opening.replace("∎", ".").rstrip(".") + "."
-        if not re.search(r"\b(?:was founded|headquartered|incorporated in)\b", sentence, re.I):
-            break
-    info = data.get("info") or {}
-    name = data.get("name") or info.get("longName") or info.get("shortName") or data.get("ticker") or "The company"
-    industry = data.get("industry") or info.get("industry")
-    sector = data.get("sector") or info.get("sector")
-    name = re.sub(r"\.{2,}$", ".", str(name).strip())
-    line = f"{name} operates"
-    if industry:
-        line += f" in the {industry} industry"
-    if sector:
-        line += (" within" if industry else " in") + f" the {sector} sector"
-    if not industry and not sector:
-        line = f"Business details for {name} are unavailable"
-    line = line.rstrip(".!?")
-    if len(line) >= _BUSINESS_LIMIT or len(re.findall(r"\d+", line)) > 1:
-        return "The company has limited business profile information."
-    return line + "."
+def _model_gap(data, valuation):
+    """Say how far the estimates sit apart and what separates the lowest from the highest."""
+    names = {"DCF": "the DCF", "Comps": "peer multiples", "Consensus": "analyst targets"}
+    parts = [p for p in valuation.get("components") or [] if p.get("weight") and p.get("value")]
+    if not parts:
+        return ""
+    if len(parts) == 1:
+        return f"The estimate rests on {names[parts[0]['name']]} alone, so treat it as a single view."
+    shown = [f"{names[p['name']]} at {starter_price(p['value'], data.get('currency'))}" for p in parts]
+    values = ", ".join(shown[:-1]) + " and " + shown[-1]
+    agreement = valuation.get("agreement_level")
+    if agreement == "Estimates are close":
+        return f"The models agree closely, with {values}."
+    dcf = valuation.get("dcf") or {}
+    capex = dcf_model.capex_intensity(data)
+    low = {"DCF": "heavy CapEx holds down the cash flow behind the DCF" if capex and capex["heavy"] and not dcf.get("normalized")
+           else "the DCF fades growth to a long-term rate within five years",
+           "Comps": "peer multiples put a lower price on its results",
+           "Consensus": "analysts are more cautious than the other models"}
+    high = {"DCF": "the DCF assumes recent cash flow holds up and keeps growing",
+            "Comps": "peer multiples put a higher price on its results",
+            "Consensus": "analysts are pricing in improvement beyond today’s results"}
+    bottom, *_, top = sorted(parts, key=lambda p: p["value"])
+    degree = "disagree widely" if agreement == dcf_model.ESTIMATES_FAR_APART else "differ modestly"
+    return f"The models {degree}, with {values}. {_sentence(low[bottom['name']] + ', while ' + high[top['name']])}"
 
 
-def thesis_business(data):
-    """Use a whole sentence for the screen, without the export's character budget."""
-    info = data.get("info") or {}
-    text = (data.get("business_profile") or data.get("longBusinessSummary")
-            or info.get("longBusinessSummary") or data.get("business_summary") or "")
-    text = " ".join(str(text).split())
-    first = re.split(r"(?<!\bInc\.)(?<!\bLtd\.)(?<!\bCorp\.)(?<!\bCo\.)(?<!\b[A-Z]\.)(?<=[.!?])\s+(?=[A-Z0-9])", text, maxsplit=1)[0]
-    if (first.endswith((".", "!", "?")) and not first.endswith("...")
-            and not re.search(r"\b(?:designs|manufactures|develops|provides|offers|produces|sells|"
-                              r"and|or|of|in|for|to|with|the|a|an|through|via|including|by|from)\.$"
-                              r"|[,;]\s*\w*\.$", first, re.I)):
-        return first
-    return _business_sentence({k: data.get(k) or info.get(k)
-                               for k in ("name", "ticker", "industry", "sector")})
+def _fundamentals(data, metrics, quality, amounts):
+    """Growth, profitability, cash and balance sheet, in terms that suit the business."""
+    from swot_signals import equity_to_assets, is_bank, is_reit, net_debt_to_ebitda, payout_ratio
+
+    financial, reit = is_financial(data.get("sector"), data.get("industry")), is_reit(data)
+    growth = number(metrics.get("Rev Growth YoY (%)"))
+    facts = []
+    if growth is not None:
+        facts.append("revenue was flat year over year" if round(growth, 1) == 0 else
+                     f"revenue {'grew' if growth > 0 else 'fell'} {abs(growth):.1f}% year over year")
+    ratios = [("ROE (%)", "ROE"), ("Net Margin (%)", "net margin")] if financial else [
+        ("Operating Margin (%)", "operating margin")] + ([] if reit else [("Net Margin (%)", "net margin")])
+    # Ratios beyond 100% usually reflect tiny sales or one-off items.
+    shown = [f"{label} is {value:z.1f}%" for key, label in ratios
+             if (value := number(metrics.get(key))) is not None and abs(value) <= 100]
+    facts += [" and ".join(shown)] if shown else []
+    opening = {"A": "Fundamentals are strong", "B": "Fundamentals are solid", "C": "Fundamentals are mixed",
+               "D": "Fundamentals are weak", "F": "Fundamentals are weak"}.get(quality)
+    if facts:
+        text = "; ".join(facts)
+        lines = [f"{opening}: {text}." if opening else _sentence(text)]
+    else:
+        lines = ["Growth and margin figures are not reported, so quality is hard to judge."]
+    annual, current = number(metrics.get("Net Margin (%)")), number(metrics.get("current_net_income"))
+    if annual is not None and annual < -100:
+        lines.append("Annual losses exceed revenue.")
+    if annual is not None and current is not None and metrics.get("profit_period") == "TTM" and annual * current < 0:
+        lines.append("It has returned to profit over the past twelve months." if current > 0 else
+                     "It has slipped to a loss over the past twelve months.")
+    if financial:
+        capital = equity_to_assets(next(iter(data.get("financials") or []), {}))
+        if capital is not None:
+            lines.append(f"Equity funds {capital:.1f}% of assets, " + (
+                "a thin but typical cushion for a bank." if is_bank(data) and capital < 12 else
+                "a sound capital base." if capital >= 12 else "which leaves limited room for losses."))
+        return " ".join(lines)
+
+    fcf, share = number(metrics.get("current_fcf")), number(metrics.get("fcf_margin"))
+    cash = ("free cash flow is negative" if fcf is not None and fcf < 0 else
+            f"free cash flow is {amounts['current_fcf']}" if "current_fcf" in amounts else
+            f"free cash flow equals {share:.1f}% of sales" if share is not None and 0 < share <= 100 else "")
+    burden = net_debt_to_ebitda(data)
+    held, owed = number(data.get("total_cash")), number(data.get("total_debt"))
+    if None not in (held, owed) and held >= owed:
+        balance = "cash exceeds debt"
+    elif burden is not None:
+        size = "a modest" if burden < 1.5 else "a manageable" if burden < 3 else "a heavy"
+        balance = f"net debt is {size} {burden:.1f}x EBITDA"
+    else:
+        balance = "debt exceeds cash" if None not in (held, owed) else ""
+    if cash or balance:
+        lines.append(_sentence(" and ".join(filter(None, (cash, balance)))))
+    payout = payout_ratio(data) if reit else None
+    if payout is not None:
+        lines.append(f"The dividend uses {payout:.0%} of operating cash flow.")
+    return " ".join(lines)
 
 
-def build_executive_thesis(data, threats=None):
-    """Use the active snapshot, including any valuation scenario overrides."""
+def _bull_points(data, metrics, swot):
+    """The strongest two reasons to own the stock, each tied to a reported figure."""
+    from swot_signals import cash_runway, is_reit
+
+    rows, _, _ = rival_scorecard(data)
+    _, medians = compute_peer_winners_and_averages(metrics, rows[1:])
+    financial, reit = is_financial(data.get("sector"), data.get("industry")), is_reit(data)
+    points = []
+
+    def lead_over(key, gap):
+        value, typical = number(metrics.get(key)), medians.get(key)
+        return typical if typical is not None and valid_peer_value(value, key) and value >= typical + gap else None
+
+    growth = number(metrics.get("Rev Growth YoY (%)"))
+    if growth is not None and growth >= 5:
+        typical = lead_over("Rev Growth YoY (%)", 1)
+        points.append(f"growth ahead of the {typical:.1f}% peer median" if typical is not None else
+                      "double-digit revenue growth" if growth >= 10 else "steady revenue growth")
+    if financial and (typical := lead_over("ROE (%)", 1)) is not None:
+        points.append(f"equity returns above the {typical:.1f}% peer median")
+    elif not financial and not reit and (typical := lead_over("Operating Margin (%)", 3)) is not None:
+        points.append(f"operating margins above the {typical:.1f}% peer median")
+    pe, peers = number(metrics.get("Forward P/E")), medians.get("Forward P/E")
+    if pe and pe > 0 and peers and pe <= .9 * peers:
+        points.append(f"a forward P/E of {pe:.1f}x against {peers:.1f}x for peers")
+    ahead, past = number(data.get("forward_eps")), number(data.get("trailing_eps"))
+    if data.get("eps_basis") == "Forward EPS" and ahead and past and past > 0 and 1.08 <= ahead / past <= 2:
+        points.append(f"forecast earnings growth of {ahead / past - 1:.0%}")
+    dividend = number(data.get("dividend_yield_pct"))
+    if dividend is not None and dividend >= 3:
+        points.append(f"a {dividend:.1f}% dividend yield")
+    runway = cash_runway(data, metrics)
+    if runway is not None and runway >= 2 and (number(metrics.get("current_net_income")) or 0) < 0:
+        points.append("enough cash for more than two years at the current burn rate")
+    if len(points) < 2:
+        phrases = {"Strong net margin": "a strong net margin", "Cash backs earnings": "earnings backed by cash",
+                   "Cash cushion": "a cash cushion", "Insider buying": "insider buying"}
+        points += [phrases[lead] for lead, _ in swot.get("strengths", []) if lead in phrases]
+    return points[:2]
+
+
+def _posture(stance, conviction, verdict, card, fair, currency, outlier):
+    """Close on what to do with the view, including the price that would change it."""
+    from scorecard import LABELS
+
+    grade, risk = card["composite"], card["risk"]
+    rating = [f"a {LABELS[grade].lower()} Composite grade of {grade}"] if grade != "N/A" else []
+    rating += [f"{risk.lower()} price risk"] if risk != "N/A" else []
+    opening = f"Bottom line: {stance} with {conviction.lower()}" + (", given " + " and ".join(rating) if rating else "")
+    if fair is None:
+        view = "Wait for enough data to value the shares"
+    elif outlier:
+        view = "Treat the estimate as provisional until cash flow looks repeatable"
+    elif stance == "BUY" and conviction == "Low conviction":
+        view = "The discount supports a BUY, but mixed evidence argues for caution"
+    elif stance == "BUY":
+        view = "The discount and the fundamentals point the same way" + (
+            ", though volatility argues for patience on entry" if risk == "High" else "")
+    elif stance == "SELL":
+        view = ("The price asks for more than the fundamentals support. "
+                f"The view would improve below {starter_price(fair / .9, currency)}" if verdict == "CAUTION" else
+                "Losses make the current price hard to justify")
+    elif verdict == "ATTRACTIVE":
+        view = "The discount looks real, but results need to improve before it earns a BUY"
+    elif verdict == "CAUTION":
+        view = "Quality earns a hold, but the price already reflects it"
+    else:
+        view = f"The price is fair, and a discount worth acting on starts near {starter_price(fair / 1.1, currency)}"
+    return f"{opening}. {view}."
+
+
+def build_executive_thesis(data, swot=None):
+    """Five rule-based lines from the active snapshot: valuation, quality, bull case, risk and posture."""
+    from scorecard import scorecard
+
     metrics, valuation = data["canonical_metrics"], data["headline"]
     price, fair = number(valuation["price"]), number(valuation["fair"])
     upside = number(valuation["upside"])
@@ -1650,15 +1733,6 @@ def build_executive_thesis(data, threats=None):
     if conviction == "High conviction" and valuation.get("agreement_level") == dcf_model.ESTIMATES_FAR_APART:
         conviction = "Moderate conviction"
 
-    # The stance still uses current profitability. Reported ratios use the annual table.
-    annual_margin = number(metrics.get("Net Margin (%)"))
-    if growth is not None and (annual_margin is None or shrinking or growth >= 10):
-        evidence = f"Year-over-year revenue growth was {growth:z.1f}%"
-    elif annual_margin is not None:
-        evidence = f"Annual net margin was {format_peer_ratio(annual_margin, 'Net Margin (%)')}"
-    else:
-        evidence = "Growth and margin data are incomplete"
-
     if loss:
         catalyst = "a return to profitability"
     elif shrinking:
@@ -1667,95 +1741,48 @@ def build_executive_thesis(data, threats=None):
         catalyst = "sustained revenue growth"
     else:
         catalyst = "higher profit margins"
-    if threats is None:
-        threats = build_swot_analysis(data)["threats"] if "financials" in data else []
-    risk = threats[0][0].lower() if threats else None
-    if upside is None:
-        value = "fair value cannot be compared reliably with the current price"
-    else:
-        currency = data.get("currency")
-        direction = "upside" if upside > 0 else "downside" if upside < 0 else "price change"
-        value = (f"today’s price is {starter_price(price, currency)}. We estimate "
-                 f"{starter_price(fair, currency)} per share, or {abs(upside):z.1f}% {direction}")
-    if outlier:
-        evidence = "The recent results may include a one-time gain"
-        reason = "we left the cash forecast out of the estimate"
-    elif upside is None:
-        reason = "we need more information to estimate a fair price"
-    elif stance == "BUY":
-        reason = "profits support a higher share price"
-    elif stance == "SELL":
-        reason = ("the price looks high for what the company earns"
-                  if verdict == "CAUTION" else "losses make the current price hard to justify")
-    elif strong and verdict == "CAUTION":
-        reason = "the company is financially healthy and still generates cash"
-    elif verdict == "ATTRACTIVE":
-        reason = "the business needs to show stronger results"
-    else:
-        reason = "the price is close to our estimate"
+    if swot is None:
+        swot = build_swot_analysis(data) if "financials" in data else {}
+    threats = swot.get("threats") or []
+    risk = _lead_phrase(threats[0][0]) if threats else None
     amounts = thesis_amounts({**data, **metrics}, data.get("currency"), data.get("financial_currency"))
     if "profit_period" in metrics:
         # Only market cap is printed as an absolute amount on the snapshot.
         amounts = {key: value for key, value in amounts.items() if key == "market_cap"}
     if financial:
         amounts.pop("current_fcf", None)
-    if not outlier and "current_fcf" in amounts:
-        evidence += f". Free cash flow was {amounts['current_fcf']}"
-    lines = [compact_dollars(thesis_business(data)), f"{stance} — {value}.", f"{evidence}. {reason.capitalize()}.",
-             f"The stock could benefit from {catalyst}" + (f", but watch {risk}." if risk else ".")]
-    info = data.get("info") or {}
+    info, currency = data.get("info") or {}, data.get("currency")
+    company = re.sub(r"\.{2,}$", ".", str(data.get("name") or info.get("longName") or data.get("ticker") or "The company").strip())
+    if upside is None:
+        quote = f" at {starter_price(price, currency)}" if price and price > 0 else ""
+        opening = f"{stance}: {company}{quote} cannot be compared with a reliable fair value on the available data."
+    else:
+        change = f"{abs(upside):.1f}% {'upside' if upside > 0 else 'downside'}" if abs(upside) >= .05 else "no meaningful change"
+        opening = (f"{stance}: {company} trades at {starter_price(price, currency)}, and our blended fair value of "
+                   f"{starter_price(fair, currency)} implies {change}.")
+    if outlier:
+        opening += " We left out the DCF because its cash flow or inputs look unreliable."
+    card = scorecard(data)
+    points = _bull_points(data, metrics, swot)
+    follow = ("It holds as long as revenue keeps growing." if catalyst == "sustained revenue growth" else
+              _sentence(catalyst + " would strengthen it"))
+    bull = (f"The bull case rests on {' and '.join(points)}. {follow}" if points else
+            f"The bull case needs {catalyst}, because current figures give it little support.")
+    lines = [f"{opening} {_model_gap(data, valuation)}".strip(),
+             _fundamentals(data, metrics, card["factors"]["Quality"], amounts), bull]
+    if threats:
+        # The opening line already covers a price above fair value.
+        weak = next((_lead_phrase(lead) for lead, _ in swot.get("weaknesses") or []
+                     if lead not in ("Above fair value", threats[0][0])), None)
+        lines.append(f"The main risk is {risk}. {threats[0][1]}" + (f" Weak spot to monitor: {weak}." if weak else ""))
+    lines.append(_posture(stance, conviction, verdict, card, None if upside is None else fair, currency, outlier))
     return dict(stance=stance, conviction_label=conviction, upside_pct=upside,
                 financial_sector=financial,
                 company_name=data.get("name") or info.get("longName") or data.get("ticker"),
                 business_description=data.get("business_profile") or data.get("longBusinessSummary")
                 or info.get("longBusinessSummary") or data.get("business_summary"),
                 currency=data.get("currency"), financial_currency=data.get("financial_currency"),
-                amounts=amounts, thesis_lines=lines, key_catalyst=catalyst, key_risk=risk,
-                evidence=evidence, rationale=reason)
-
-
-def plain_summary(data, upside, fair=None, model=None, scan=None, *, threats=None):
-    metrics = canonical_metrics(data)
-    upside = metrics.get("upside", upside)
-    margin = number(metrics.get("Net Margin (%)"))
-    income = number(metrics.get("current_net_income"))
-    growth = number(metrics.get("Rev Growth YoY (%)"))
-    financial = is_financial(data.get("sector") or data.get("sectorKey"), data.get("industry") or data.get("industryKey"))
-    if metrics.get("profit_period") == "TTM" and income is not None and income < 0:
-        quality = "The company is currently unprofitable on a trailing basis."
-    elif margin is not None and margin < 0 and income is not None and income > 0:
-        quality = "The company has returned to profit since its last annual loss."
-    elif margin is not None and margin < 0:
-        quality = "The company reported an annual loss."
-    elif margin is not None and (financial or margin >= 25):
-        shown = format_peer_ratio(margin, "Net Margin (%)")
-        quality = f"The company reported an annual net margin of {shown}."
-    elif (not financial and growth is not None and growth > 0 and (metrics.get("annual_fcf") or 0) > 0
-          and metrics.get("cash_flow_strength") in {"Cash-backed", "Accrual-heavy", "Positive FCF"}):
-        quality = "Revenue is growing, and the business generated cash after capital spending."
-    elif margin is not None:
-        quality = f"Annual net margin was {format_peer_ratio(margin, 'Net Margin (%)')}."
-    elif growth is not None:
-        quality = f"Revenue growth was {growth:z.1f}% year over year."
-    else:
-        quality = "The available figures give an incomplete picture of profitability."
-    gap = upside / 100 if upside is not None else None
-    if metrics.get("is_cashflow_outlier") or valuation_warning(data, gap):
-        return f"{_business_sentence(data)} {quality} {OUTLIER}"
-    elif upside is None:
-        view = "Fair value is uncertain"
-    elif classify_valuation(upside)["verdict"] == "ATTRACTIVE":
-        view = "The price is below our estimate"
-    elif classify_valuation(upside)["verdict"] == "CAUTION":
-        view = "The price is above our estimate"
-    else:
-        view = "The stock looks reasonably priced"
-    opening = f"{_business_sentence(data)} {quality} {view}"
-    if threats is None:
-        threats = build_swot_analysis(data, risk_diff_result=scan)["threats"]
-    if threats:
-        return f"{opening}, but watch {threats[0][0].lower()}."
-    return opening + "."
+                amounts=amounts, thesis_lines=lines, key_catalyst=catalyst, key_risk=risk)
 
 
 def sales_margin(row, value):
@@ -1963,9 +1990,11 @@ def build_proactive_signals(canonical_metrics, fii_summary, insider_summary, ris
 PEER_PREMIUM = 1.1  # Smaller gaps to the peer median are noise, not a weakness.
 
 
-def build_swot_analysis(data, peer_summary=None, risk_diff_result=None, insider_summary=None, fii_summary=None) -> dict:
-    """Return (takeaway, implication) pairs. Never pad a quadrant with unsupported claims."""
+def build_swot_analysis(data, peer_summary=None, risk_diff_result=None, insider_summary=None, fii_summary=None,
+                        risk_themes=None) -> dict:
+    """Return (takeaway, implication) pairs. Fallbacks fill gaps with figures from the same snapshot."""
     from scorecard import scorecard
+    from swot_signals import fallback_weaknesses, market_threats, ratio_threats
 
     data = prepare_snapshot(data)
     metrics = data["canonical_metrics"]
@@ -2008,6 +2037,16 @@ def build_swot_analysis(data, peer_summary=None, risk_diff_result=None, insider_
                 bucket.append((lead, detail))
                 break
 
+    def extend(points, extra):
+        """Fill a quadrant up to its display limit without repeating a heading."""
+        for lead, detail in extra:
+            if len(points) < 3 and lead not in dict(points):
+                points.append((lead, detail))
+
+    # A scanned year-over-year change takes one of the two places reserved for filing themes.
+    filed = len(threats) - bool(metrics.get("is_cashflow_outlier"))
+    extend(threats, (risk_themes or [])[:2 - filed])
+
     margin = metrics.get("Net Margin (%)")
     typical = medians.get("Net Margin (%)")
     prior = data["financials"][1] if len(data["financials"]) > 1 else {}
@@ -2021,22 +2060,24 @@ def build_swot_analysis(data, peer_summary=None, risk_diff_result=None, insider_
     if bank:
         business = f"{data.get('industry') or ''} {data.get('sector') or ''}".lower()
         if "insur" in business:
-            threats.append(("Higher claims", "Unexpected claim costs could erode underwriting profits."))
+            extend(threats, [("Higher claims", "Unexpected claim costs could erode underwriting profits.")])
         elif "bank" in business:
-            threats.append(("Credit losses", "If more borrowers fall behind, higher loan loss provisions could reduce earnings."))
+            extend(threats, [("Credit losses", "If more borrowers fall behind, higher loan loss provisions could reduce earnings.")])
             if margin is not None and margin > 0:
-                threats.append(("Funding costs", "Paying more for deposits could narrow the spread the bank earns on loans."))
+                extend(threats, [("Funding costs", "Paying more for deposits could narrow the spread the bank earns on loans.")])
             if growth is not None and growth > 0:
                 opportunities.append(("Fee income", "More fee income could sustain revenue growth when lending margins narrow."))
         else:
-            threats.append(("Regulatory costs", "Changes in financial rules could raise compliance costs and reduce earnings."))
+            extend(threats, [("Regulatory costs", "Changes in financial rules could raise compliance costs and reduce earnings.")])
 
     if margin is not None:
         strong = margin >= 15 or (typical is not None and margin > 0 and margin >= typical + 2)
         if strong:
             strengths.append(("Strong net margin", "Retained earnings can support regulatory capital and future growth."
                               if bank else "A healthy share of revenue remains available to reinvest after expenses."))
-        if margin < 0:
+        if margin < 0 and not bank and (metrics.get("Operating Margin (%)") or 0) > 0:
+            weaknesses.append(("Annual net loss", "Costs below the operating line, such as interest or write-downs, erased the profit."))
+        elif margin < 0:
             weaknesses.append(("Operating at a loss", "Losses make it harder to fund expansion from earnings."))
         elif old is not None and round(margin, 1) < round(old, 1):
             if strong:
@@ -2071,7 +2112,9 @@ def build_swot_analysis(data, peer_summary=None, risk_diff_result=None, insider_
         weaknesses.append(("Premium to peers", "Forward P/E exceeds the peer median, leaving less room for earnings misses."))
     elif "EV/EBITDA" in columns and above("EV/EBITDA"):
         weaknesses.append(("Higher EV/EBITDA than peers", "The valuation leaves less room for weaker operating earnings."))
-    elif "P/S" in columns and above("P/S"):
+    elif bank and above("Price / Book"):
+        weaknesses.append(("Premium to book value", "Investors pay more per dollar of equity than the peer median."))
+    elif not bank and "P/S" in columns and above("P/S"):
         weaknesses.append(("Higher P/S than peers", "Investors pay more for each dollar of sales than the peer median."))
     if above("Debt / Equity"):
         if cash is not None and debt is not None and cash > debt:
@@ -2099,6 +2142,7 @@ def build_swot_analysis(data, peer_summary=None, risk_diff_result=None, insider_
             and (number(data.get("forward_eps")) or 0) > (number(data.get("trailing_eps")) or 0) > 0):
         opportunities.append(("Earnings potential", "If earnings rise as forecast, the company could fund more growth itself."))
 
+    extend(threats, ratio_threats(data, metrics, medians, dict(threats)))
     if card["risk"] == "High":
         threats.append(("Sharp price swings", "A market selloff could bring steep losses even if the business holds up."))
     if grades["Momentum"] in ("D", "F"):
@@ -2130,9 +2174,11 @@ def build_swot_analysis(data, peer_summary=None, risk_diff_result=None, insider_
         rd, admin = number(row.get("rd")), number(row.get("sga_expense"))
         if not row.get("sga_is_residual") and None not in (rd, admin) and (sales_margin(row, rd + admin) or 0) > 50:
             weaknesses.append(("High operating costs", "Research, selling and administration absorb over half of sales."))
-        if not weaknesses and net and net < 0:
-            weaknesses.append(("Net insider selling", "Reported insider sales exceeded purchases over the past ninety days."))
 
+    extend(weaknesses, fallback_weaknesses(data, metrics, medians, grades, dict(weaknesses)))
+    if not weaknesses and net and net < 0:
+        weaknesses.append(("Net insider selling", "Reported insider sales exceeded purchases over the past ninety days."))
+    extend(threats, market_threats(data, metrics, medians, dict(threats)))
     groups = dict(strengths=strengths, weaknesses=weaknesses, opportunities=opportunities, threats=threats)
     return {key: points[:3] for key, points in groups.items()}
 
@@ -2145,12 +2191,12 @@ def snapshot_peers(data, supplied):
 
 
 def _brief(data, filing_changes=None, peer_summary=None, risk_diff_result=None, insider_summary=None,
-           fii_summary=None, rates=None):
+           fii_summary=None, risk_themes=None, rates=None):
     from fii_tracker import current_holders
     data = prepare_snapshot(data, rates)
     if fund_label(data):
         return dict(data=data, valuation=data["headline"], canonical_metrics=data["canonical_metrics"],
-                    peers=([], [], {}), swot={}, pitch=FUND_NOTICE)
+                    peers=([], [], {}), swot={})
     scan = risk_diff_result or filing_changes or {}
     insider, fii = insider_summary or {}, fii_summary or {}
     peers = snapshot_peers(data, peer_summary)
@@ -2162,12 +2208,12 @@ def _brief(data, filing_changes=None, peer_summary=None, risk_diff_result=None, 
     net, flow, signal = _flows(insider, fii)
     citations = [f for f in (scan.get("filings") or data["filings"])
                  if re.match(r"https://(?:www\.)?sec\.gov/.*\.html?$", f.get("url") or "", re.I)]
-    swot = build_swot_analysis(data, peers, scan, insider, fii)
+    swot = build_swot_analysis(data, peers, scan, insider, fii, risk_themes)
     return dict(data=data, canonical_metrics=data["canonical_metrics"], peers=peers, citations=citations[:3],
                 valuation=valuation, date=datetime.now(ZoneInfo("America/New_York")).date(),
                 metrics={"Current Share Price": price, "Estimated Fair Value": fair,
                          "Fair Value Upside": upside, "Verdict": classify_valuation(upside)["label"]},
-                pitch=plain_summary(data, upside, threats=swot["threats"]), core=core_ratio_values(data, latest),
+                thesis=build_executive_thesis(data, swot), core=core_ratio_values(data, latest),
                 swot=swot,
                 holders=current_holders(fii),
                 warnings=insider.get("warnings") or [], net=net, flow=flow, signal=signal,
