@@ -391,6 +391,137 @@ def check_thesis(thesis, name=""):
     return text
 
 
+def check_stance_sync(data, pdf_text=None):
+    """The verdict card, Executive Thesis and PDF tell one story, and every mismatch is explained."""
+    from html import unescape
+    from types import SimpleNamespace
+    from scorecard import annualized_volatility, scorecard
+    data = analyzer.prepare_snapshot(data)
+    card, thesis = scorecard(data), analyzer.build_executive_thesis(data)
+    label, stance, conviction = card["stance_label"], thesis["stance"], thesis["conviction_label"]
+    assert (card["stance"], card["conviction_label"], label) == (stance, conviction, thesis["stance_label"])
+    assert data["canonical_metrics"]["stance_label"] == label
+    direction = {"Undervalued": "BUY", "Overvalued": "SELL"}.get(card["quote"]["Verdict"], "HOLD")
+    # (a) An override or low conviction always carries its reason.
+    if stance != direction or conviction == "Low conviction":
+        assert label.startswith(f"Stance: {stance} — ") and len(label) <= 62, (card["quote"], stance, label)
+        assert ("low conviction" in label) == (conviction == "Low conviction"), label
+        clean(label)
+    # (b) Price risk needs only a beta, a month of closes or a 52-week range with no daily prices.
+    history = (data.get("price_action") or {}).get("history")
+    if model.number(data.get("beta")) is not None or annualized_volatility(history) is not None:
+        assert card["risk"] in ("Low", "Medium", "High"), card["risk"]
+    if card["risk_basis"]:
+        assert model.number(data.get("beta")) is None and card["risk"] != "N/A"
+    # (c) Every surface prints the same words.
+    html = unescape(ui.scorecard_html(data))
+    if label:
+        assert re.search(r'Verdict</small><strong[^>]*>[^<]*</strong><small[^>]*>' + re.escape(label) + "</small>", html), label
+    else:
+        assert "Stance: " not in html
+    assert f'Price risk <b style="--tone:' in html and f'>{card["risk"]}</b>' in html
+    with patch.object(ui, "st") as display:
+        display.session_state = {}
+        display.empty.return_value.button.return_value = False
+        ui.executive_thesis(data)
+        badge = display.empty.return_value.html.call_args.args[0]
+    assert f">{stance}</span>" in badge and f">{conviction}</small>" in badge
+    assert f'>{analyzer.classify_valuation(thesis["upside_pct"])["label"]}</small>' in badge
+    if pdf_text:
+        first, last = (" ".join(pdf_text[i].split()) for i in (0, 2))
+        assert (label in first) if label else ("Stance: " not in first), label
+        assert f'Price risk {card["risk"]}' in first
+        assert f"Executive thesis · {stance} · {conviction}" in last, last[:300]
+    return card, thesis
+
+
+def test_stance_sync():
+    row = dict(fiscal_date="2025-12-31", revenue=1000, net_income=200, cfo=300, capex=50, assets=1000, equity=500)
+    base = dict(ticker="SYNC", name="Sync Inc.", price=100, currency="USD", financial_currency="USD", sector="Industrials",
+                financials=[row], rev_growth_yoy=.12)
+    seen = set()
+    for target in (20, 80, 95, 105, 130, 190, 240, 260, None):
+        for net in (200, -200):
+            for growth in (.12, -.05, -.3, 1.5):
+                for score in (None, 2, 8):
+                    data = dict(base, financials=[dict(row, net_income=net)], rev_growth_yoy=growth,
+                                comparison_metrics={"Rev Growth YoY (%)": growth * 100}, analyst_targets={"mean": target})
+                    data["forensics"] = dict(piotroski_passed=score, piotroski_assessed=9) if score else {}
+                    data = analyzer.prepare_snapshot(data)
+                    # Fix the estimate so every verdict meets every kind of company.
+                    data["headline"].update(fair=target, upside=None if target is None else float(target - 100),
+                                            is_cashflow_outlier=False, valuation_gap_pct=None if target is None else target/100 - 1,
+                                            financial_health_ratio=score / 9 if score else None)
+                    data["canonical_metrics"].update(upside=data["headline"]["upside"], estimated_fair_value=target)
+                    data["canonical_metrics"]["stance_label"] = analyzer.thesis_stance(data)["stance_label"]
+                    card, thesis = check_stance_sync(data)
+                    check_thesis(thesis, "Sync Inc.")
+                    seen.add((card["quote"]["Verdict"], thesis["stance"]))
+    # Both directions of every mismatch were really exercised.
+    assert seen >= {("Undervalued", "BUY"), ("Undervalued", "HOLD"), ("Overvalued", "SELL"), ("Overvalued", "HOLD"),
+                    ("Fairly Valued", "HOLD"), ("Fairly Valued", "SELL"), ("N/A", "HOLD")}, seen
+    held = analyzer.prepare_snapshot(dict(base, quote_unavailable=True))
+    assert "wait for quote data" in check_stance_sync(held)[0]["stance_label"]
+
+
+def test_unusual_swings():
+    """Peaks, spin-offs and unadjusted splits never earn a confident BUY."""
+    row = dict(revenue=1000, net_income=300, cfo=300, capex=50, assets=1000, equity=800)
+    base = dict(ticker="CYCLE", name="Cycle Inc.", price=100, currency="USD", financial_currency="USD", sector="Technology",
+                industry="Computer Hardware", comparison_metrics={"Rev Growth YoY (%)": 12}, analyst_targets={"mean": 150}, financials=[row])
+    def view(**fields):
+        data = analyzer.prepare_snapshot(dict(base, **fields))
+        # Keep the blend out of it, so only the stance rule is tested.
+        data["headline"].update(fair=150, upside=50.0, valuation_gap_pct=.5, is_cashflow_outlier=False)
+        data["canonical_metrics"].update(upside=50.0, estimated_fair_value=150)
+        return analyzer.thesis_stance(data), analyzer.build_executive_thesis(data)["thesis_text"]
+    assert view()[0]["stance"] == "BUY"
+    burned = dict(row, cfo=-20)
+    for fields, reason in [(dict(comparison_metrics={"Rev Growth YoY (%)": 100}), "normal results"),
+                           (dict(financials=[row, burned, burned], ttm_fcf=600, ttm_revenue=1000), "normal results"),
+                           (dict(fifty_two_week_low=400, fifty_two_week_high=900), "settled prices"),
+                           (dict(fifty_two_week_low=5, fifty_two_week_high=12), "settled prices")]:
+        found, text = view(**fields)
+        assert (found["stance"], found["conviction_label"]) == ("HOLD", "Low conviction"), (fields, found)
+        assert reason in found["stance_label"] and "a HOLD for now" in text, (found, text)
+    assert "share split" in text
+    # A modest first year of positive cash is an ordinary turnaround.
+    assert view(financials=[row, burned, burned], ttm_fcf=100, ttm_revenue=1000)[0]["stance"] == "BUY"
+    assert view(fifty_two_week_low=80, fifty_two_week_high=120)[0]["stance"] == "BUY"
+    assert "traded in the past year" in view(fifty_two_week_low=80, fifty_two_week_high=120)[1]
+    # More than 100% upside keeps its stance but not its confidence.
+    data = analyzer.prepare_snapshot(base)
+    data["headline"].update(fair=210, upside=110.0, valuation_gap_pct=1.1, is_cashflow_outlier=False)
+    found = analyzer.thesis_stance(data)
+    assert (found["stance"], found["conviction_label"]) == ("BUY", "Low conviction") and "unusually large gap" in found["stance_label"]
+    assert "rough guide" in analyzer.build_executive_thesis(data)["thesis_text"]
+
+
+def test_price_risk_fallback():
+    from scorecard import annualized_volatility, scorecard
+    def risk(daily=None, days=250, **fields):
+        if daily is not None:
+            closes = [100 * (1 + (daily if i % 2 else 0)) for i in range(days)]
+            fields["price_action"] = {"history": pd.DataFrame({"Close": closes})}
+        return scorecard(dict(beta=None, **fields))
+    assert [risk(d)["risk"] for d in (.01, .02, .05)] == ["Low", "Medium", "High"]
+    assert "volatility" in risk(.05)["risk_basis"]
+    assert risk(.02, fifty_two_week_low=30, fifty_two_week_high=100)["risk"] == "High"
+    # Beta still leads whenever it exists.
+    beta = scorecard(dict(beta=.5, price_action={"history": pd.DataFrame({"Close": [100, 110] * 50})}))
+    assert beta["risk"] == "Low" and not beta["risk_basis"]
+    for low, expected in [(90, "Low"), (60, "Medium"), (40, "High")]:
+        assert risk(fifty_two_week_low=low, fifty_two_week_high=100)["risk"] == expected
+    # A few days of trading cannot show Low risk, but can show High.
+    assert risk(.01, days=5, fifty_two_week_low=95, fifty_two_week_high=100)["risk"] == "N/A"
+    assert risk(.01, days=5, fifty_two_week_low=40, fifty_two_week_high=100)["risk"] == "High"
+    assert risk()["risk"] == risk(.01, days=5)["risk"] == "N/A" and not risk()["risk_basis"]
+    # One unadjusted 8-for-1 split does not turn a calm stock into a volatile one.
+    calm = [100, 101] * 60
+    split = pd.DataFrame({"Close": calm + [p / 8 for p in calm]})
+    assert math.isclose(annualized_volatility(split), annualized_volatility(pd.DataFrame({"Close": calm})), rel_tol=.05)
+
+
 def check_exports(data, **context):
     from io import BytesIO
     from pypdf import PdfReader
@@ -416,6 +547,7 @@ def check_exports(data, **context):
     clean(text)
     from scorecard import factor_columns, scorecard, LABELS
     brief = analyzer._brief(data, **context)
+    check_stance_sync(brief["data"], text)
     matrix = " ".join(text[0].split())
     valuation = brief["valuation"]
     for line in analyzer.blend_lines(valuation, data.get("currency")):
@@ -2408,6 +2540,9 @@ def test_capex_and_dcf_inputs():
 
 
 def offline():
+    test_stance_sync()
+    test_unusual_swings()
+    test_price_risk_fallback()
     test_peer_outlier_hygiene()
     test_capex_and_dcf_inputs()
     test_financial_conviction_ignores_cash_checks()

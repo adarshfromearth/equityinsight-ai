@@ -323,6 +323,7 @@ ul.kpi-tests li {font-size:14px;line-height:20px}
 .ei-card .ei-grid>div {min-width:0;overflow-wrap:anywhere}
 .ei-card .ei-factors {grid-template-columns:repeat(5,minmax(0,1fr))}
 .ei-card small {display:block;color:var(--muted);font-size:12px;line-height:16px;margin-bottom:4px}
+.ei-card .ei-quote {grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.4fr)}
 .ei-card .ei-quote strong {display:block;font-size:24px;line-height:32px;color:var(--tone,var(--text))}
 .ei-card .ei-quote>div:first-child strong {font-size:28px}
 .ei-card .ei-range {margin:4px 0 0}
@@ -1013,7 +1014,7 @@ def popover_money(currency):
     return lambda amount: dcf_money(amount, currency or "USD", True) if number(amount) is not None else MISSING_KPI
 
 
-def valuation_popovers(valuation, currency):
+def valuation_popovers(valuation, currency, stance_label=""):
     """Keep the working behind the scorecard's fair value and upside next to those figures."""
     money = popover_money(currency)
     _, basis = fair_value_card(valuation, currency)
@@ -1023,6 +1024,8 @@ def valuation_popovers(valuation, currency):
             estimate_details(valuation, money)
         with st.popover("Upside details"):
             upside_details(valuation, money)
+            if stance_label:
+                st.caption(stance_label)
 
 
 def kpi_popovers(cards, facts, metrics, valuation, strength, currency):
@@ -1167,12 +1170,15 @@ def quote_bar(data, details=(), *, repeats=False, slot=st):
 
     Set repeats when the scorecard sits directly below, so the figures wait until it scrolls away.
     """
-    quote = scorecard(data)["quote"]
+    card = scorecard(data)
+    quote = card["quote"]
     price, upside, verdict = (quote[key] for key in ("Current Share Price", "Fair Value Upside", "Verdict"))
     figures = "" if price == "N/A" else f"<b>{escape(price)}</b>"
     if upside != "N/A":
         color = classify_valuation(number(data["canonical_metrics"].get("upside")))["color"]
         figures += f'<b style="--tone:{color}">{escape(upside)}</b><span class="tag" style="--tone:{color}">{escape(verdict)}</span>'
+        if card["stance_label"]:
+            figures += f'<span class="tag" title="{escape(card["stance_label"])}">{escape(card["stance"])}</span>'
     meta = "".join(f"<span>{escape(item)}</span>" for item in details if item)
     pinned = "" if repeats else f'<div class="quote-figures quote-pinned" aria-hidden="true">{figures}</div>'
     slot.html(f"""
@@ -1235,6 +1241,8 @@ def scorecard_html(data):
     if card["quote"]["Estimated Fair Value"] == "N/A":
         tones["Estimated Fair Value"] = THEME["muted"]
     context = {"Current Share Price": share_price_context(data)}
+    if card["stance_label"]:
+        context["Verdict"] = f'<small class="ei-range">{escape(card["stance_label"])}</small>'
     quote = "".join(f'<div><small>{label}</small><strong style="--tone:{tones.get(label, verdict)}">{escape(value)}</strong>'
                     f'{context.get(label, "")}</div>' for label, value in card["quote"].items())
     rows = ""
@@ -1256,7 +1264,9 @@ def scorecard_html(data):
         <table><thead><tr><th>Input</th><th>Observed</th><th>D</th><th>C</th><th>B</th><th>A</th></tr></thead>
         <tbody>{rows}</tbody></table>
         Beta below 0.85 means Low risk, 0.85 through 1.35 means Medium and above 1.35 means High.
-        A 52-week low at least 65% below the high raises risk one level, capped at High. Missing beta gives N/A.
+        A 52-week low at least 65% below the high raises risk one level, capped at High.
+        When beta is missing, annualized volatility below 25% means Low, 25% through 45% means Medium and above 45% means High.
+        Without enough daily prices we use the 52-week range. N/A means there is not enough price history. {escape(card['risk_basis'])}
       </details>
     </section>"""
 
@@ -1271,7 +1281,7 @@ def executive(data, report, analyst, fii_summary=None):
     scan = st.session_state.get(f"annual_scan_{data['ticker']}")
     peers = rival_scorecard(data)
     st.html(scorecard_html(data))
-    valuation_popovers(valuation, data.get("currency"))
+    valuation_popovers(valuation, data.get("currency"), metrics["stance_label"])
     if (capex := capex_intensity(data)) and capex["heavy"]:
         st.caption(f"Heavy CapEx: {capex['share']:.0%} of operating cash flow goes to investment. "
                    "See Valuation & Peers.")

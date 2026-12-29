@@ -255,7 +255,7 @@ def compact_dollars(text):
 def thesis_facts(ticker, thesis_data, metrics):
     """Only the active company's profile and selected snapshot facts go to Gemini."""
     facts = {name: thesis_data.get(name) for name in (
-        "company_name", "business_description", "stance", "conviction_label",
+        "company_name", "business_description", "stance", "conviction_label", "stance_label",
         "key_catalyst", "key_risk", "currency", "financial_currency")}
     amounts = thesis_data.get("amounts")
     if amounts is None:

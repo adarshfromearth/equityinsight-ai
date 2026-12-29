@@ -185,7 +185,9 @@ def pdf(b):
 
     rule_marks = fair_value_rule(d)
     # The rule deepens the page 1 panel. Everything below moves down and the price chart absorbs it.
-    drop = 36 if rule_marks else 0
+    card = scorecard(d)
+    lift = 12 if card["stance_label"] else 0
+    drop = (36 if rule_marks else 0) + lift
 
     def value_rule(y):
         def mark(key, x, y):
@@ -223,7 +225,6 @@ def pdf(b):
     def summary():
         # The charcoal panel mirrors the dashboard scorecard.
         box(LEFT, 92, WIDTH, 112+drop, INK)
-        card = scorecard(d)
         text(50, 102, 140, 14, "EXECUTIVE SUMMARY", 8.5, True, CARD_MUTED)
         grade, risk = card["composite"], card["risk"]
         text(235, 101, 195, 15, f"Composite    {grade}  {LABELS.get(grade, '')}", 10, True, CARD_TEXT, right=True)
@@ -240,17 +241,19 @@ def pdf(b):
             elif label in ("Fair Value Upside", "Verdict"):
                 ink = badge["color"][1:]
             text(x, 133, 118, 21, display, 14, True, ink)
-        box(50, 162, 512, .6, RULE)
+        if card["stance_label"]:
+            text(50, 151, 512, 11, card["stance_label"], 8.5, ink=CARD_TEXT, right=True)
+        box(50, 162+lift, 512, .6, RULE)
         beta = number(d.get("beta"))
         cap = fmt_currency(d.get("market_cap"), "$" if d.get("currency") == "USD" else (d.get("currency") or "") + " ", compact=True)
         bounds = [number(d.get("fifty_two_week_" + key)) for key in ("low", "high")]
         span = " – ".join(starter_price(v, d.get("currency")) for v in bounds) if None not in bounds else "N/A"
-        for x, label, value in [(50, "Market Cap", cap), (182, "Beta", f"{beta:.2f}" if beta is not None else "N/A"),
+        for x, label, value in [(50, "Market Cap", cap), (182, "Beta · price risk uses " + ("volatility" if "volatility" in card["risk_basis"] else "price range") if card["risk_basis"] else "Beta", f"{beta:.2f}" if beta is not None else "N/A"),
                                 (314, "52W Range", span)]:
-            text(x, 169, 120, 11, label, 8, ink=CARD_MUTED)
-            text(x, 181, 248 if x == 314 else 120, 16, value, 11, True, CARD_TEXT)
+            text(x, 169+lift, 120, 11, label, 8, ink=CARD_MUTED)
+            text(x, 181+lift, 248 if x == 314 else 120, 16, value, 11, True, CARD_TEXT)
         if rule_marks:
-            value_rule(202)
+            value_rule(202+lift)
         width = WIDTH / 5
         for i, (name, grade) in enumerate(factor_columns(card)):
             x = LEFT + i*width
@@ -494,7 +497,7 @@ def pdf(b):
         return text(LEFT, y, WIDTH, 64, shorten(report_text(profile), 400, placeholder="…"), body)
 
     def pitch(y):
-        y = heading(y, "Executive thesis")
+        y = heading(y, f"Executive thesis  ·  {b['thesis']['stance']}  ·  {b['thesis']['conviction_label']}")
         return text(LEFT, y, WIDTH, 90, b["thesis"]["thesis_text"], body)
 
     def swot(y):

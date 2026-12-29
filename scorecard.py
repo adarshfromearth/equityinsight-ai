@@ -7,12 +7,13 @@ import pandas as pd
 from display_text import signed_percent
 
 from data_fetcher import fund_label
-from analyzer import classify_valuation, starter_price
+from analyzer import classify_valuation, starter_price, thesis_stance
 from dcf_model import clean_peers, number, peer_values
 
 FACTOR_ORDER = ("Growth", "Quality", "Valuation", "Momentum", "Stability")
 LETTERS = ("F", "D", "C", "B", "A")
 LABELS = dict(A="Positive", B="Positive", C="Neutral", D="Weak", F="Weak")
+RISKS = ("Low", "Medium", "High")
 NOTE = "Equal weights within each factor and across factors. Composite requires 3 factors. N/A means insufficient data."
 
 
@@ -59,6 +60,38 @@ def fair_value_rule(data):
     return dict(low=low, high=high, price=price, fair=fair)
 
 
+def annualized_volatility(history):
+    """Annualized daily volatility in percent, or nothing with under a month of prices."""
+    close = history.get("Close") if isinstance(history, pd.DataFrame) else None
+    prices = pd.to_numeric(close, errors="coerce").dropna() if isinstance(close, pd.Series) else pd.Series(dtype=float)
+    prices = prices[(prices > 0) & (prices < float("inf"))]
+    moves = prices.pct_change().dropna()
+    # A price that halves or doubles overnight is usually a split the provider has not adjusted yet.
+    moves = moves[(moves > -.48) & (moves < .95)]
+    if len(moves) >= 20:
+        return number(100 * moves.std() * 252 ** .5)
+
+
+def price_risk(data, span):
+    """Return the risk label and what it is based on. Beta leads, then volatility, then the 52-week range."""
+    wide = int(span is not None and span <= -65)
+    beta = number(data.get("beta"))
+    if beta is not None:
+        band = 0 if beta < .85 else 1 if beta <= 1.35 else 2
+        return RISKS[min(2, band + wide)], ""
+    history = (data.get("price_action") or {}).get("history")
+    volatility = annualized_volatility(history)
+    if volatility is not None:
+        band = 0 if volatility < 25 else 1 if volatility <= 45 else 2
+        return RISKS[min(2, band + wide)], f"Beta is unavailable, so price risk uses volatility of {volatility:.0f}% a year."
+    # A short trading history understates the range, so it can confirm High risk but never Low or Medium.
+    short = isinstance(history, pd.DataFrame) and not history.empty
+    if span is not None and (span <= -50 or not short):
+        band = 0 if span > -25 else 1 if span > -50 else 2
+        return RISKS[band], f"Beta is unavailable, so price risk uses the 52-week range (low {-span:.0f}% below high)."
+    return "N/A", ""
+
+
 def factor_columns(card):
     for name in FACTOR_ORDER:
         yield name, card["factors"][name]
@@ -78,10 +111,7 @@ def scorecard(data):
     high = number(data.get("fifty_two_week_high"))
     low = number(data.get("fifty_two_week_low"))
     span = _change(low, high) if low and high and 0 < low <= high else None
-    risk = "N/A"
-    if beta is not None:
-        band = 0 if beta < .85 else 1 if beta <= 1.35 else 2
-        risk = ("Low", "Medium", "High")[min(2, band + int(span is not None and span <= -65))]
+    risk, risk_basis = price_risk(data, span)
 
     forward_eps = None if data.get("eps_basis") == "Trailing EPS" else number(data.get("forward_eps"))
     # Each tuple gives the inclusive minimum for D, C, B, A. Higher is better.
@@ -129,4 +159,7 @@ def scorecard(data):
         "Fair Value Upside": signed_percent(upside) if upside is not None else "N/A",
         "Verdict": classify_valuation(upside)["label"],
     }
-    return dict(quote=quote, factors=factors, composite=_letter(scores) if len(scores) >= 3 else "N/A", risk=risk, details=details)
+    # Funds and bare inputs have no thesis to match.
+    view = thesis_stance(data) if metrics and data.get("headline") and not fund_label(data) else {}
+    return dict(stance=view.get("stance"), conviction_label=view.get("conviction_label"), stance_label=view.get("stance_label", ""),
+                risk_basis=risk_basis, quote=quote, factors=factors, composite=_letter(scores) if len(scores) >= 3 else "N/A", risk=risk, details=details)

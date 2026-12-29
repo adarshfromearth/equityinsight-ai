@@ -588,6 +588,7 @@ def prepare_snapshot(data, rates=None):
                    is_cashflow_outlier=valuation["is_cashflow_outlier"],
                    valuation_warning=valuation["valuation_warning"],
                    verdict=classify_valuation(valuation["upside"])["verdict"])
+    metrics["stance_label"] = thesis_stance(data)["stance_label"]
     return data
 
 
@@ -1539,11 +1540,34 @@ def _lead_phrase(lead):
     return " ".join(w if len(w) > 1 and w.isupper() else w.lower() for w in lead.split())
 
 
-def build_executive_thesis(data, swot=None):
-    """Rule-based stance from the active snapshot, explained in one plain-English paragraph."""
-    from thesis_text import write_thesis
-    from scorecard import scorecard
+# The stance each verdict points to on its own. Anything else needs a reason on the scorecard.
+VERDICT_STANCE = {"ATTRACTIVE": "BUY", "CAUTION": "SELL", "WAIT": "HOLD", "UNAVAILABLE": "HOLD"}
+LARGE_UPSIDE = 100.0
 
+
+def unusual_results(data, metrics):
+    """Sales or cash that swung too far in one year to show what is normal, such as a cyclical peak or a new spin-off.
+
+    This only informs the stance. The fair value blend keeps its own outlier rule.
+    """
+    growth = number(metrics.get("Rev Growth YoY (%)"))
+    if growth is not None and growth >= 100:
+        return True
+    if is_financial(data.get("sector"), data.get("industry")):
+        return False
+    fcf, baseline = number(metrics.get("current_fcf")), dcf_model.historical_fcf(data)
+    revenue = number(data.get("ttm_revenue")) or number(next(iter(data.get("financials") or []), {}).get("revenue"))
+    return bool(fcf and revenue and baseline is not None and baseline <= 0 and fcf >= .25 * revenue)
+
+
+def quote_out_of_step(data, price):
+    """A price far outside its own 52-week range suggests one of them predates a split or spin-off."""
+    low, high = (number(data.get("fifty_two_week_" + key)) for key in ("low", "high"))
+    return bool(price and low and high and 0 < low <= high and not low / 1.25 <= price <= high * 1.25)
+
+
+def thesis_stance(data):
+    """The one stance and conviction. The scorecard, Executive Thesis and PDF all read it from here."""
     metrics, valuation = data["canonical_metrics"], data["headline"]
     price, fair = number(valuation["price"]), number(valuation["fair"])
     upside = number(valuation["upside"])
@@ -1559,15 +1583,29 @@ def build_executive_thesis(data, swot=None):
     weak = loss and (shrinking or leveraged)
     healthy = (margin is not None and margin > 0 and not leveraged and not shrinking
                and (margin >= 10 or (growth is not None and growth >= 5)))
-    outlier = valuation.get("is_cashflow_outlier") or valuation_warning(data, valuation.get("valuation_gap_pct"))
-    if upside is None or outlier:
+    mismatch = upside is not None and quote_out_of_step(data, price)
+    swing = unusual_results(data, metrics)
+    # A peak year flatters fair value, so a swing blocks a BUY. It only lowers conviction elsewhere.
+    outlier = bool(mismatch or valuation.get("is_cashflow_outlier") or valuation_warning(data, valuation.get("valuation_gap_pct"))
+                   or (swing and verdict == "ATTRACTIVE"))
+    reason = ""
+    if upside is None:
         stance, conviction = "HOLD", "Low conviction"
+        reason = "wait for quote data" if data.get("quote_unavailable") else "not enough data to value"
+    elif outlier:
+        stance, conviction = "HOLD", "Low conviction"
+        reason = "wait for settled prices" if mismatch else "wait for normal results"
     elif verdict == "CAUTION" or (weak and verdict == "WAIT"):
         stance, conviction = "SELL", "Moderate conviction"
+        if verdict == "WAIT":
+            reason = "loss-making " + ("as sales fall" if shrinking else "with heavy debt")
     elif verdict == "ATTRACTIVE" and healthy:
         stance, conviction = "BUY", "High conviction" if growth and growth >= 10 else "Moderate conviction"
     else:
         stance, conviction = "HOLD", "Moderate conviction" if verdict == "WAIT" else "Low conviction"
+        if verdict == "ATTRACTIVE":
+            reason = "cheap but " + ("still losing money" if loss else "sales are falling" if shrinking else
+                                      "heavily indebted" if leveraged else "still unproven")
 
     health = number(valuation.get("financial_health_ratio"))
     fcf = number(metrics.get("current_fcf"))
@@ -1576,6 +1614,7 @@ def build_executive_thesis(data, swot=None):
     strong = health is not None and health >= .65 and fcf is not None and fcf > 0
     if strong and stance == "SELL" and upside > -25:
         stance, conviction = "HOLD", "Moderate conviction"
+        reason = "healthy finances, wait for a lower price" if verdict == "CAUTION" else "healthy finances despite the loss"
     conviction_health = health
     criteria = (data.get("forensics") or {}).get("piotroski_criteria")
     if financial and criteria:
@@ -1583,13 +1622,43 @@ def build_executive_thesis(data, swot=None):
         checks = [passed for name, passed in criteria.items() if passed is not None
                   and name not in ("Positive operating cash flow", "Cash flow exceeds net income")]
         conviction_health = sum(checks) / len(checks) if checks else None
-    if (weak or outlier or (not financial and fcf is not None and fcf <= 0) or (conviction_health is not None and conviction_health < .45)
-            or metrics.get("cash_flow_strength") in {"Negative FCF", "Zero FCF", "Accrual-heavy", "Net Loss"}
-            or (roe is not None and roe < 0) or (shrinking and growth <= -10)):
+    cash = metrics.get("cash_flow_strength")
+    # The first match explains the low conviction when nothing above already has.
+    doubts = [
+        (outlier or swing, "wait for normal results"),
+        (weak or (roe is not None and roe < 0) or cash == "Net Loss", "losing money"),
+        ((not financial and fcf is not None and fcf <= 0) or cash in {"Negative FCF", "Zero FCF"}, "spending exceeds cash"),
+        (shrinking and growth <= -10, "sales falling sharply"),
+        (cash == "Accrual-heavy", "profit outruns cash"),
+        (conviction_health is not None and conviction_health < .45, "weak financial health"),
+        (upside is not None and upside > LARGE_UPSIDE, "unusually large gap"),
+    ]
+    doubt = next((text for found, text in doubts if found), "")
+    if doubt:
         conviction = "Low conviction"
+        if reason.startswith("healthy finances"):
+            # Praise beside low conviction would contradict itself.
+            reason = "wait for a lower price" if verdict == "CAUTION" else doubt
+        reason = reason or doubt
     if conviction == "High conviction" and valuation.get("agreement_level") == dcf_model.ESTIMATES_FAR_APART:
-        conviction = "Moderate conviction"
+        conviction, reason = "Moderate conviction", "moderate conviction, estimates vary widely"
+    if conviction == "Low conviction":
+        reason = "low conviction, " + (reason or "the evidence is mixed")
+    # The label is empty only when the verdict and stance already agree at normal conviction.
+    explain = stance != VERDICT_STANCE[verdict] or reason
+    return dict(stance=stance, conviction_label=conviction, verdict=verdict, upside=upside, outlier=outlier, mismatch=mismatch,
+                loss=loss, shrinking=shrinking, growth=growth, financial=financial,
+                stance_label=f"Stance: {stance} — {reason}" if explain else "")
 
+
+def build_executive_thesis(data, swot=None):
+    """Rule-based stance from the active snapshot, explained in one plain-English paragraph."""
+    from thesis_text import write_thesis
+    from scorecard import scorecard
+
+    metrics, view = data["canonical_metrics"], thesis_stance(data)
+    stance, conviction, upside = view["stance"], view["conviction_label"], view["upside"]
+    loss, shrinking, growth, financial = (view[key] for key in ("loss", "shrinking", "growth", "financial"))
     if loss:
         catalyst = "a return to profitability"
     elif shrinking:
@@ -1609,10 +1678,11 @@ def build_executive_thesis(data, swot=None):
     if financial:
         amounts.pop("current_fcf", None)
     info, card = data.get("info") or {}, scorecard(data)
-    text = write_thesis(data, stance=stance, conviction=conviction, verdict=verdict, quality=card["factors"]["Quality"],
-                        risk_level=card["risk"], outlier=outlier, loss=loss, threats=threats,
+    text = write_thesis(data, stance=stance, conviction=conviction, verdict=view["verdict"], quality=card["factors"]["Quality"],
+                        risk_level=card["risk"], outlier=view["outlier"], mismatch=view["mismatch"], loss=loss, threats=threats,
+                        upside=upside,
                         held=sector_unconfirmed(data))
-    return dict(stance=stance, conviction_label=conviction, upside_pct=upside,
+    return dict(stance=stance, conviction_label=conviction, stance_label=view["stance_label"], upside_pct=upside,
                 financial_sector=financial,
                 company_name=data.get("name") or info.get("longName") or data.get("ticker"),
                 business_description=data.get("business_profile") or data.get("longBusinessSummary")
@@ -1769,7 +1839,8 @@ def build_proactive_signals(canonical_metrics, fii_summary, insider_summary, ris
     badge = classify_valuation(gap)
     if badge["tone"] in ("emerald", "rose"):
         add("Valuation", f"{abs(gap):z.1f}% potential {'upside' if gap > 0 else 'downside'}",
-            f"The base case puts fair value {'above' if gap > 0 else 'below'} the current share price.",
+            f"The base case puts fair value {'above' if gap > 0 else 'below'} the current share price."
+            + (f" {metrics['stance_label']}." if metrics.get("stance_label") else ""),
             badge["tone"], 2)
 
     def valid_change(row):
