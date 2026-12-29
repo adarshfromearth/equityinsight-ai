@@ -16,7 +16,8 @@ import streamlit as st
 import yfinance as yf
 
 from dcf_model import clean_peers, distorted_peer, is_financial, latest_quarters, signed_trailing_fcf, discounted_flows, free_cash_flow, number
-from peer_selection import select_peers
+import finnhub_quotes as finnhub
+from peer_selection import CURATED_PEERS, select_peers
 
 LOG = logging.getLogger(__name__)
 # An ampersand is allowed inside a plain symbol (M&M.NS), never beside "=" as in a query string.
@@ -796,7 +797,7 @@ def pence_to_pounds(info):
 
 
 def quote(symbol, issues):
-    """Yahoo's quote, or else the last good one, or else basic details marked quote_unavailable."""
+    """Yahoo's quote, or else the last good one, Finnhub's, or basic details marked quote_unavailable."""
     memory = _last_good()
     saved, failures, now = memory["quotes"], memory["failures"], time.time()
     if now - failures.get(symbol, 0) < QUOTE_COOLDOWN:
@@ -821,14 +822,19 @@ def quote(symbol, issues):
             saved[symbol] = (time.time(), info)
             return pence_to_pounds(info)
     issues.append(f"{symbol} quote details unavailable")
-    chart = chart_quote(symbol)
+    chart, live = chart_quote(symbol), finnhub.price_fields(symbol)
     at, info = saved.get(symbol, (0, None))
     if info and now - at < SAVED_QUOTE_SECONDS:
-        # The previous close is from an earlier session, so today's change comes from the chart.
+        # The previous close is from an earlier session, so today's change comes from the live sources.
         kept = {k: v for k, v in info.items() if k not in ("previousClose", "regularMarketPreviousClose",
                                                            "regularMarketChangePercent")}
-        return pence_to_pounds({**kept, **chart, "quote_saved": True})
-    basics = {**basic_details(symbol), **chart}
+        return pence_to_pounds({**kept, **chart, **live, "quote_saved": True})
+    basics = {**basic_details(symbol), **chart, **live}
+    if live:
+        if "." not in symbol:
+            basics.setdefault("currency", "USD")  # A symbol without a market suffix trades in the US.
+        if details := finnhub.company_fields(symbol, basics):
+            return pence_to_pounds({**basics, **details})
     return pence_to_pounds(dict(basics, quote_unavailable=True))
 
 
@@ -1009,6 +1015,33 @@ def peer_profile(symbol):
     return pence_to_pounds(yahoo_quote(symbol))
 
 
+def finnhub_peer(symbol):
+    """Finnhub's figures for a peer Yahoo refused, or an empty dict."""
+    known = {"currency": "USD", **basic_details(symbol), **finnhub.price_fields(symbol)}
+    details = finnhub.company_fields(symbol, known, peer=True) if known.get("currentPrice") else {}
+    return pence_to_pounds({**known, **details}) if details else {}
+
+
+def finnhub_peer_set(symbol):
+    """Up to four same-industry names, large saved listings first. None when fewer than two exist."""
+    if symbol in CURATED_PEERS and finnhub.api_key():
+        curated, reason = CURATED_PEERS[symbol]
+        return dict(symbols=list(curated), confidence="curated", reason=reason)
+    symbols, names = [], {(basic_details(symbol).get("longName") or symbol)}
+    ranked = sorted(finnhub.peer_symbols(symbol), key=lambda s: not basic_details(s))
+    for peer in ranked:
+        row = basic_details(peer)
+        name = row.get("longName") or peer
+        same = row.get("currency") == row.get("financialCurrency")
+        if SYMBOL.fullmatch(peer) and same and name not in names:
+            names.add(name)
+            symbols.append(peer)
+    if len(symbols) < 2:
+        return None
+    return dict(symbols=symbols[:4], confidence="low", reason=(
+        "Yahoo's peer search is unavailable, so these come from Finnhub's industry list. Low confidence: sizes may differ widely."))
+
+
 class UnusablePeer(ValueError):
     """The peer loaded, but its figures cannot support a comparison."""
 
@@ -1017,7 +1050,12 @@ class UnusablePeer(ValueError):
 def _peer_record(peer):
     """Reuse validated annual statements for discovery and final rendering."""
     issues = []
-    other = peer_profile(peer)
+    try:
+        other = peer_profile(peer)
+    except Exception:
+        other = finnhub_peer(peer)
+        if not other:
+            raise
     price = first(number(other.get("currentPrice")), number(other.get("regularMarketPrice")))
     target = number(other.get("targetMeanPrice"))
     upside = (target / price - 1) * 100 if price and price > 0 and target and target > 0 else None
@@ -1118,6 +1156,8 @@ def peers_table(symbol, custom, issues):
             LOG.warning("Peer selection for %s will be retried. %s", symbol, yahoo_error(exc))
             status["incomplete"] = True
             choice = saved.get(symbol)
+            kept = choice is not None
+            choice = choice or finnhub_peer_set(symbol)
             if choice is None:
                 issues.append("Peer data temporarily unavailable")
                 status.update(confidence="unavailable", reason=(
@@ -1126,7 +1166,7 @@ def peers_table(symbol, custom, issues):
                 return pd.DataFrame(), status
         status.update(reason=choice["reason"], confidence=choice["confidence"])
         symbols = choice["symbols"]
-        if status["incomplete"]:
+        if status["incomplete"] and kept:
             status["reason"] += " Yahoo is unavailable, so this is the last saved peer set."
     loaded = _load_peers(symbols)
     status["problems"].update({s: problem for s, (_, problem, _) in loaded.items() if problem})
@@ -1375,7 +1415,9 @@ def get_stock_data(ticker_symbol, custom_peers="", wacc=.10, terminal_growth=.03
     if not SYMBOL.fullmatch(symbol):
         raise ValueError("Enter a Yahoo Finance ticker such as MSFT, 7203.T, or BRK-B.")
     info, prices, years, history_periods, ownership, targets, news, issues = yahoo_snapshot(symbol)
-    quote_gap = bool(info.get("quote_unavailable") or info.get("quote_saved"))
+    source = info.get("quote_source") or (None if info.get("quote_unavailable") else "yahoo")
+    fallback = source == "finnhub" and not info.get("quote_unavailable")
+    quote_gap = bool(info.get("quote_unavailable") or info.get("quote_saved") or fallback)
     if quote_gap:
         yahoo_snapshot.clear(symbol)  # Let the next load try Yahoo again.
     fund = fund_label(info)
@@ -1491,7 +1533,8 @@ def get_stock_data(ticker_symbol, custom_peers="", wacc=.10, terminal_growth=.03
         "earnings_calendar": calendar,
         "price_action": prices, "peers": peers, "peers_resolved": True, "peer_note": peer_status.get("reason", ""),
         "peer_confidence": peer_status.get("confidence"), "peer_problems": peer_status.get("problems", {}),
-        "retry_at": time.time() + RETRY_SECONDS if quote_gap or peer_status.get("incomplete") else None,
+        "quote_source": source,
+        "retry_at": time.time() + (finnhub.QUOTE_SECONDS if fallback else RETRY_SECONDS) if quote_gap or peer_status.get("incomplete") else None,
         "quote_unavailable": bool(info.get("quote_unavailable")), "quote_saved": bool(info.get("quote_saved")),
         "sectorKey": info.get("sectorKey"), "filings": sec, "news": news,
         "analyst_targets": targets,

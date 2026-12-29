@@ -259,5 +259,7 @@ def write_thesis(data, *, stance, conviction, verdict, quality, risk_level, outl
         sentences.append("Our estimate is higher than the shares have traded in the past year, so getting there may take time and steady results.")
     elif risk_level == "High":
         sentences.append("Expect a bumpy ride, because the shares move more than most.")
+    if data.get("quote_source") == "finnhub":
+        sentences.append("This view relies on backup quote data, so we cap our conviction at Low.")
     sentences.append(f"Bottom line: {takeaway}")
     return " ".join(filter(None, sentences))

@@ -179,7 +179,7 @@ def pdf(b):
         text(409, 60, 165, 12, "Data as of " + _as_of(d), 8.5, True, right=True)
         rule(80)
         rule(748)
-        text(38, 757, 171, 13, "Sources: Yahoo Finance · SEC EDGAR", 8, ink=MUTED)
+        text(38, 757, 160, 13, "Sources: Yahoo Finance · " + ("Finnhub · " if d.get("quote_source") == "finnhub" else "") + "SEC EDGAR", 8, ink=MUTED)
         text(193, 757, 226, 13, "For informational purposes only — not investment advice", 8, ink=MUTED, center=True)
         text(484, 757, 90, 13, f"Page {page} of {total}", 8, True, right=True)
 

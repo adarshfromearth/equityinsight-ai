@@ -1416,6 +1416,7 @@ def headline_valuation(data):
 
 
 QUOTE_GAP = "Quote data is temporarily unavailable, so fair value is on hold."
+THIN_FALLBACK = "Yahoo Finance is unavailable and only one estimate could be made, so fair value is on hold."
 
 
 def compute_blended_fair_value(data):
@@ -1438,16 +1439,19 @@ def compute_blended_fair_value(data):
     warning = dcf.get("valuation_warning") or valuation_warning(data, valuation_gap_pct(price, raw))
     flagged = bool(warning or data.get("is_cashflow_outlier") or dcf.get("is_cashflow_outlier"))
     blend = dcf_model.compute_blended_fair_value(data, raw, flagged)
-    if data.get("quote_unavailable"):
+    thin = (data.get("quote_source") == "finnhub" and not data.get("quote_unavailable") and not data.get("quote_saved")
+            and sum(p["weight"] > 0 for p in blend["components"]) == 1)
+    if data.get("quote_unavailable") or thin:
         # One surviving model would swing the verdict, so show no estimate until the quote returns.
-        blank = [dict(part, value=None, weight=0, note=QUOTE_GAP) for part in blend["components"]]
+        gap_note = QUOTE_GAP if data.get("quote_unavailable") else THIN_FALLBACK
+        blank = [dict(part, value=None, weight=0, note=gap_note) for part in blend["components"]]
         blend.update(blended_fair_value=None, upside_pct=None, components=blank, weight_notes=[], agreement_level="On hold until quote data returns")
     fair = blend["blended_fair_value"]
     gap = valuation_gap_pct(price, fair)
     upside = blend["upside_pct"]
     warning = warning or valuation_warning(data, gap) or (OUTLIER if blend["is_cashflow_outlier"] else None)
     model = "Blended fair value" if fair else "Valuation unavailable"
-    return dict(**blend, **valuation_context(data, dcf), dcf_flags=dcf_model.dcf_flags(data, dcf), warning=warning, valuation_warning=warning,
+    return dict(**blend, **valuation_context(data, dcf), dcf_flags=dcf_model.dcf_flags(data, dcf), thin_fallback=thin, warning=warning, valuation_warning=warning,
                 raw_dcf_fair_value=dcf.get("raw_dcf_fair_value", raw), price=price, fair=fair, model=model, valuation_gap_pct=gap, upside=upside, cases=cases, dcf=dcf,
                 estimated_fair_value=fair, valuation_method=model, dcf_fair_value=raw,
                 rates=rates, scenario_inputs=inputs)
@@ -1483,7 +1487,7 @@ def _entry_targets(data, valuation=None):
 
 
 def disclosures(data):
-    return (f"Data Sources & Disclosures | Yahoo Finance and SEC EDGAR | Snapshot fetched {data.get('fetched_at', 'at unknown time')}",
+    return (f"Data Sources & Disclosures | Yahoo Finance{', Finnhub' if data.get('quote_source') == 'finnhub' else ''} and SEC EDGAR | Snapshot fetched {data.get('fetched_at', 'at unknown time')}",
             "Form 13F reporting can lag quarter-end by 45 days. For informational and research purposes only; not investment advice.")
 
 
@@ -1642,8 +1646,12 @@ def thesis_stance(data):
         reason = reason or doubt
     if conviction == "High conviction" and valuation.get("agreement_level") == dcf_model.ESTIMATES_FAR_APART:
         conviction, reason = "Moderate conviction", "moderate conviction, estimates vary widely"
-    if conviction == "Low conviction":
-        reason = "low conviction, " + (reason or "the evidence is mixed")
+    fallback = data.get("quote_source") == "finnhub"
+    if fallback and conviction != "Low conviction":
+        # Finnhub has no analyst targets or forward estimates, so thinner data never earns more than Low.
+        conviction, reason = "Low conviction", "conviction capped at Low, fallback data in use"
+    elif conviction == "Low conviction":
+        reason = "low conviction, " + (reason or "the evidence is mixed") + (", fallback data in use" if fallback else "")
     # The label is empty only when the verdict and stance already agree at normal conviction.
     explain = stance != VERDICT_STANCE[verdict] or reason
     return dict(stance=stance, conviction_label=conviction, verdict=verdict, upside=upside, outlier=outlier, mismatch=mismatch,

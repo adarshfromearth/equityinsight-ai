@@ -37,7 +37,7 @@ from dcf_model import fmt_signed_currency, trend_amounts
 from dcf_model import capex_intensity, capex_note, dcf_inputs_line, peer_exclusion_note, screen_peers
 from analyzer import build_dollar_of_sales_breakdown, starter_price, kpi_statuses, build_executive_thesis, sales_margin, core_ratio_values, CASH_NOT_USED
 from analyzer import rival_scorecard, peer_is_winner, peer_snapshot, MULTIPLES, format_peer_ratio
-from analyzer import statement_periods, quarter_label, SAFETY_LABEL, SAFETY_MATH, SAFETY_HELP, safety_price
+from analyzer import THIN_FALLBACK, statement_periods, quarter_label, SAFETY_LABEL, SAFETY_MATH, SAFETY_HELP, safety_price
 from analyzer import build_top_drivers, recent_activity, disclosures, build_swot_analysis
 from data_fetcher import statement_fcf, verify_yahoo_symbol
 from analyzer import generate_hybrid_report, research_pdf
@@ -1181,6 +1181,8 @@ def quote_bar(data, details=(), *, repeats=False, slot=st):
         figures += f'<b style="--tone:{color}">{escape(upside)}</b><span class="tag" style="--tone:{color}">{escape(verdict)}</span>'
         if card["stance_label"]:
             figures += f'<span class="tag" title="{escape(card["stance_label"])}">{escape(card["stance"])}</span>'
+    if data.get("quote_source") == "finnhub":
+        details = (*details, "Quote: Finnhub")
     meta = "".join(f"<span>{escape(item)}</span>" for item in details if item)
     pinned = "" if repeats else f'<div class="quote-figures quote-pinned" aria-hidden="true">{figures}</div>'
     slot.html(f"""
@@ -2894,7 +2896,11 @@ def render_section(section, symbol, analyst, qp_from):
         st.info("Quote data temporarily unavailable. Yahoo Finance is not returning full company details right now, so fair "
                 "value, peers and some checks are on hold. Reported financials are unaffected. Try again in a few minutes.")
     elif data.get("quote_saved"):
-        st.caption("Yahoo Finance is not returning fresh company details, so some figures come from an earlier load today.")
+        st.caption("Yahoo Finance is not returning fresh company details, so some figures come from an earlier load today."
+                   + (" The price comes from Finnhub." if data.get("quote_source") == "finnhub" else ""))
+    elif data.get("quote_source") == "finnhub":
+        st.caption("Yahoo Finance is unavailable, so the quote and ratios come from Finnhub. Analyst targets are not included, "
+                   "so fair value may differ from usual.")
     if data.get("peer_confidence") == "unavailable" and not data.get("quote_unavailable"):
         # The headline estimate appears in every section, so the gap must too.
         st.warning(data["peer_note"])
@@ -2915,6 +2921,8 @@ def render_section(section, symbol, analyst, qp_from):
         # Reserve the title's place above the peer controls. Its figures need the prepared snapshot.
         slot = st.empty() if section != "Overview" else None
         data = prepare_snapshot(data, rates=default_dcf_rates(data))
+        if data["headline"].get("thin_fallback"):
+            st.info(THIN_FALLBACK)
         if section in ("Overview", "Valuation & Peers", "Sales & Ratios"):
             report = generate_hybrid_report(symbol, data)
     if section in ("Overview", "Sales & Ratios"):

@@ -20,6 +20,8 @@ Set `SEC_USER_AGENT` to an application name and monitored contact email in `.str
 
 `GEMINI_API_KEY` is optional and goes in the same place. It enables AI news summaries, thesis polishing and filing explanations; without it, the app still runs.
 
+`FINNHUB_API_KEY` is optional and goes in the same place. When Yahoo refuses a quote, the app uses Finnhub for the price, company details, ratios and an industry peer list. Without it, the app shows saved company details and puts fair value on hold.
+
 `fii_data.db` is excluded from the repository, so a fresh clone shows no institutional ownership data until you build it locally with `python fii_tracker.py --quarters 4` (this needs `SEC_USER_AGENT`).
 
 The earnings panel requests the latest 8-K Item 2.02 exhibit only on submission and caches it for six hours. A pasted or uploaded transcript replaces the exhibit. With `GEMINI_API_KEY` configured, up to 25,000 characters of the selected source go to Gemini. Otherwise the app selects excerpts locally. Market data is cached for one hour. PDF extraction runs in the Streamlit process, with a 20 MB and 350-page limit. Scanned pages require OCR before upload. For confidential files, use a local instance you control.
