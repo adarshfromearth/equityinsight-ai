@@ -1,0 +1,12 @@
+[theme]
+base = "dark"
+primaryColor = "#E4E4E7"
+backgroundColor = "#141415"
+secondaryBackgroundColor = "#19191B"
+textColor = "#EDEDED"
+borderColor = "#2C2C2F"
+baseRadius = "8px"
+buttonRadius = "8px"
+font = "'IBM Plex Sans':https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap, sans-serif"
+headingFontSizes = ["24px", "20px", "20px", "16px", "16px", "14px"]
+headingFontWeights = 600

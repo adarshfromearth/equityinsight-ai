@@ -1,0 +1,1413 @@
+"""Keyless market data acquisition and quantitative research."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timezone
+import json
+import logging
+from pathlib import Path
+from statistics import median
+import threading
+import time
+import os
+import re
+
+import pandas as pd
+import requests
+import streamlit as st
+import yfinance as yf
+
+from dcf_model import clean_peers, distorted_peer, is_financial, latest_quarters, signed_trailing_fcf, discounted_flows, free_cash_flow, number
+
+LOG = logging.getLogger(__name__)
+SYMBOL = re.compile(r"[A-Z0-9^][A-Z0-9.^=\-]{0,23}")
+ROWS = {
+    "revenue": (0, "Total Revenue", "Operating Revenue"),
+    "net_income": (0, "Net Income", "Net Income Common Stockholders"),
+    "cost_of_revenue": (0, "Cost Of Revenue", "Cost Of Goods Sold"),
+    "sga_expense": (0, "Selling General And Administration", "Selling General And Administrative"),
+    "gross_profit": (0, "Gross Profit"),
+    "operating_income": (0, "Operating Income"),
+    "ebitda": (0, "EBITDA"),
+    "ebit": (0, "EBIT", "Operating Income"),
+    "tax_provision": (0, "Tax Provision", "Income Tax Expense"),
+    "pretax_income": (0, "Pretax Income", "Income Before Tax"),
+    "tax_rate": (0, "Tax Rate For Calcs", "Effective Tax Rate"),
+    "total_cash": (2, "Cash Cash Equivalents And Short Term Investments",
+                   "Cash And Cash Equivalents", "Cash"),
+    "rd": (0, "Research And Development"),
+    "cfo": (1, "Operating Cash Flow", "Cash Flow From Continuing Operating Activities"),
+    "capex": (1, "Capital Expenditure", "Capital Expenditures"),
+    "reported_fcf": (1, "Free Cash Flow"),
+    "assets": (2, "Total Assets"),
+    "liabilities": (2, "Total Liabilities Net Minority Interest", "Total Liabilities"),
+    "retained_earnings": (2, "Retained Earnings"),
+    "current_assets": (2, "Current Assets"),
+    "current_liabilities": (2, "Current Liabilities"),
+    "long_term_debt": (2, "Long Term Debt", "Long Term Debt And Capital Lease Obligation"),
+    "debt": (2, "Total Debt"),
+    "equity": (2, "Stockholders Equity"),
+    "diluted_shares": (0, "Diluted Average Shares", "Diluted Weighted Average Shares"),
+    "shares": (2, "Ordinary Shares Number", "Share Issued"),
+}
+
+
+def ratio(numerator, denominator):
+    return number(numerator / denominator) if numerator is not None and denominator is not None and denominator > 0 else None
+
+
+def percent(value):
+    return None if value is None else number(value * 100)
+
+
+def first(*values):
+    return next((value for value in values if value is not None), None)
+
+
+def safe(label, action, default, issues):
+    try:
+        result = action()
+        return default if result is None else result
+    except Exception as exc:
+        LOG.info("%s unavailable: %s", label, exc)
+        issues.append(f"{label} unavailable")
+        return default
+
+
+def frame(value):
+    return value.copy() if isinstance(value, pd.DataFrame) else pd.DataFrame()
+
+
+def income_breakdown(year):
+    """Reconcile each statement without treating undisclosed R&D as zero."""
+    revenue, gross, cost = (year.get(k) for k in ("revenue", "gross_profit", "cost_of_revenue"))
+    operating, net = year.get("operating_income"), year.get("net_income")
+    rd = year.get("rd")
+    year["research_development"] = rd
+    if revenue is not None:
+        if gross is not None:
+            year["cost_of_revenue"] = revenue - gross
+        elif cost is not None:
+            gross = year["gross_profit"] = revenue - cost
+    year["other_tax_interest"] = operating - net if None not in (operating, net) else None
+    year["sga_is_residual"] = False
+    if None not in (gross, operating):
+        residual = gross - operating - (rd or 0)
+        if rd is None or year.get("sga_expense") != residual:
+            year["sga_expense"] = residual
+            year["sga_is_residual"] = True
+
+
+def statements(ticker, issues):
+    tables = [safe(label, lambda attr=attr: getattr(ticker, attr), None, issues)
+              for label, attr in (("Income statement", "income_stmt"),
+                                  ("Cash flow", "cashflow"), ("Balance sheet", "balance_sheet"))]
+    return statement_records(*tables)
+
+
+def statement_records(income, cash, balance, quarterly=False, raw=False):
+    """Align sources by period end, never by column position."""
+    tables = [frame(t) for t in (income, cash, balance)]
+    normalized = []
+    for table in tables:
+        table.columns = pd.to_datetime(table.columns, errors="coerce", utc=True).tz_localize(None).normalize()
+        # yfinance's get_* methods use CamelCase, while properties use spaced labels.
+        table.index = [str(k).replace(" ", "") for k in table.index]
+        normalized.append(table.loc[~table.index.duplicated(), table.columns.notna() & ~table.columns.duplicated()])
+    records = []
+    dates = sorted(set().union(*(table.columns for table in normalized)), reverse=True)
+    if not quarterly:
+        dates = dates[:3]
+    for date in dates:
+        year = {"fiscal_date": date.date().isoformat()}
+        for field, (index, *aliases) in ROWS.items():
+            table = normalized[index]
+            keys = [alias.replace(" ", "") for alias in aliases]
+            year[field] = first(*(number(table.at[key, date]) for key in keys
+                                  if key in table.index and date in table.columns))
+        if not quarterly and "DilutedEPS" in normalized[0].index and date in normalized[0].columns:
+            year["diluted_eps"] = number(normalized[0].at["DilutedEPS", date])
+        if quarterly and all(year[field] is None for field in ROWS):
+            continue
+        if raw:
+            records.append(year)
+            continue
+        balance = normalized[2]
+        if year["liabilities"] is None and year["assets"] is not None and date in balance.columns:
+            equity_label = "TotalEquityGrossMinorityInterest"
+            total_equity = number(balance.at[equity_label, date]) if equity_label in balance.index else None
+            if total_equity is not None:
+                year["liabilities"] = year["assets"] - total_equity
+        derive_statement(year)
+        records.append(year)
+    return records
+
+
+def derive_statement(year):
+    income_breakdown(year)
+    tax = ratio(year["tax_provision"], year["pretax_income"])
+    year["effective_tax_rate"] = first(tax, year.pop("tax_rate", None))
+    ca, cl = year["current_assets"], year["current_liabilities"]
+    year["working_capital"] = ca - cl if ca is not None and cl is not None else None
+    year["true_debt_to_equity"] = ratio(year["debt"], year["equity"])
+    year["operating_margin_pct"] = percent(ratio(year["operating_income"], year["revenue"]))
+    year["rd_intensity_pct"] = percent(ratio(year["rd"], year["revenue"]))
+
+
+def statement_fcf(row):
+    """Display the provider's FCF even when one component is undisclosed."""
+    return first(number(row.get("reported_fcf")), free_cash_flow(row))
+
+
+def trailing_statement(quarters, direct=(), info=None, notes=None):
+    """Resolve each historical metric independently, without modifying model inputs."""
+    info = info or {}
+    notes = [] if notes is None else notes
+    quarters = sorted(quarters, key=lambda q: q["fiscal_date"], reverse=True)
+    quote_date = pd.to_datetime(info.get("mostRecentQuarter"), unit="s", errors="coerce", utc=True)
+    dates = [r["fiscal_date"] for r in [*quarters, *direct]]
+    if pd.notna(quote_date):
+        dates.append(quote_date.date().isoformat())
+    if not dates:
+        return None
+    end = max(dates)
+    latest = next((r for r in direct if r["fiscal_date"] == end), {})
+    snapshots = [field for field, (source, *_) in ROWS.items() if source == 2]
+    balance = next((q for q in quarters if any(q.get(k) is not None for k in snapshots)), {})
+    result = {"fiscal_date": end}
+    irregular = []
+    quote_fields = {"revenue": "totalRevenue", "net_income": "netIncomeToCommon",
+                    "cfo": "operatingCashflow", "reported_fcf": "freeCashflow"}
+    for field in ROWS:
+        if field in snapshots:
+            result[field] = balance.get(field)
+            continue
+        value = number(latest.get(field))
+        if value is None and field != "tax_rate":
+            pairs = [(q["fiscal_date"], statement_fcf(q) if field == "reported_fcf" else number(q.get(field)))
+                     for q in quarters]
+            valid = [(d, v) for d, v in pairs if v is not None][:4]
+            if len(valid) == 4:
+                dates_used = [pd.Timestamp(d) for d, _ in valid]
+                if valid[0][0] != end or any(not 75 <= (a-b).days <= 105
+                                              for a, b in zip(dates_used, dates_used[1:])):
+                    irregular.append(field.replace("_", " "))
+                value = sum(v for _, v in valid)
+                if field == "diluted_shares":
+                    value /= 4
+        if value is None and field in quote_fields:
+            value = number(info.get(quote_fields[field]))
+        result[field] = value
+    if not any(result[k] is not None for k in ROWS if k not in snapshots and k != "tax_rate"):
+        return None
+    if balance and balance["fiscal_date"] != end:
+        notes.append("Balance sheet as of " + balance["fiscal_date"])
+    if irregular:
+        notes.append("Latest four available quarters differ from the TTM window for " + ", ".join(irregular))
+    derive_statement(result)
+    return result
+
+
+def resolve_statement_history(ticker, income, cash, balance, info, issues):
+    quarters = statement_records(income, cash, balance, quarterly=True)
+    trailing_income_frame = safe("Trailing income", lambda: ticker.get_income_stmt(freq="trailing"), None, issues)
+    trailing_cash_frame = safe("Trailing cash flow", lambda: ticker.get_cash_flow(freq="trailing"), None, issues)
+    direct = statement_records(trailing_income_frame, trailing_cash_frame, None, quarterly=True, raw=True)
+    notes = []
+    ttm = trailing_statement(quarters, direct, info, notes)
+    return dict(quarterly_financials=quarters, ttm_statement=ttm, period_notes=notes)
+
+
+def resolve_cash_flows(data):
+    """Resolve headline flows without changing the annual DCF inputs."""
+    row = next(iter(data.get("financials") or []), {})
+    info = data.get("info") or {}
+    metrics = data.get("metrics") or data.get("comparison_metrics") or {}
+    cfo = first(number(row.get("cfo")), number(row.get("Operating Cash Flow")))
+    capex = first(number(row.get("capex")), number(row.get("Capital Expenditure")),
+                  number(row.get("Capital Expenditures")))
+    annual = first(number(row.get("reported_fcf")), number(row.get("Free Cash Flow")),
+                   number(row.get("free_cash_flow")), free_cash_flow(dict(cfo=cfo, capex=capex)))
+    trailing = first(number(data.get("signed_ttm_fcf")), number(data.get("ttm_fcf")))
+    if data.get("fcf_from_quote"):
+        trailing = None
+    fcf = first(trailing, annual,
+                number(info.get("freeCashflow")), number(data.get("free_cash_flow")),
+                number(metrics.get("current_fcf")), number(metrics.get("free_cash_flow")),
+                number(metrics.get("freeCashflow")))
+    operating = first(cfo if trailing is None else None, number(data.get("ttm_cfo")),
+                      number(info.get("operatingCashflow")),
+                      number(data.get("operating_cash_flow")), number(metrics.get("operating_cash_flow")),
+                      number(metrics.get("operatingCashflow")))
+    return fcf, operating
+
+
+def financial_health(criteria):
+    passed = [name for name, result in criteria.items() if result is True]
+    failed = [name for name, result in criteria.items() if result is False]
+    missing = [name for name, result in criteria.items() if result is None]
+    return dict(score=len(passed), max_score=len(passed) + len(failed),
+                passed_tests=passed, failed_tests=failed, unavailable_tests=missing)
+
+
+def forensic(years, market_cap, sector=None, industry=None):
+    latest, prior = (years + [{}, {}])[:2]
+    a = lambda key: number(latest.get(key))
+    b = lambda key: number(prior.get(key))
+
+    def compare(left, right, predicate):
+        return left, right, predicate(left, right) if left is not None and right is not None else None
+
+    def pair(n, d):
+        return ratio(a(n), a(d)), ratio(b(n), b(d))
+
+    greater = lambda x, y: x > y
+    comparisons = {
+        "Positive ROA": compare(ratio(a("net_income"), a("assets")), 0, greater),
+        "Positive operating cash flow": compare(a("cfo"), 0, greater),
+        "Improving ROA": compare(*pair("net_income", "assets"), greater),
+        "Cash flow exceeds net income": compare(a("cfo"), a("net_income"), greater),
+        "Declining long-term debt / assets": compare(*pair("long_term_debt", "assets"), lambda x, y: x < y),
+        "Improving current ratio": compare(*pair("current_assets", "current_liabilities"), greater),
+        "No increase in annual shares": compare(a("shares"), b("shares"), lambda x, y: x <= y if min(x, y) > 0 else None),
+        "Expanding gross margin": compare(*pair("gross_profit", "revenue"), greater),
+        "Improving asset turnover": compare(*pair("revenue", "assets"), greater),
+    }
+    criteria = {key: result for key, (_, _, result) in comparisons.items()}
+    excluded = is_financial(sector, industry)
+    z = None
+    if not excluded:
+        terms = [ratio(a("working_capital"), a("assets")), ratio(a("retained_earnings"), a("assets")),
+                 ratio(a("ebit"), a("assets")), ratio(market_cap, a("liabilities")),
+                 ratio(a("revenue"), a("assets"))]
+        if None not in terms:
+            z = sum(weight * term for weight, term in zip((1.2, 1.4, 3.3, .6, 1), terms))
+    zone = ("N/A (Sector Excluded)" if excluded else None if z is None else
+            "Safe" if z > 2.99 else "Distress" if z < 1.81 else "Grey Zone")
+    accrual = ratio(a("net_income") - a("cfo"), a("assets")) if a("net_income") is not None and a("cfo") is not None else None
+    fcf, income = free_cash_flow(latest), number(a("net_income"))
+    if fcf is not None and fcf <= 0:
+        label = "Negative FCF"
+    elif income is not None and income < 0:
+        label = "Net Loss"
+    elif None in (fcf, income, accrual):
+        label = None
+    else:
+        label = "Cash-backed" if accrual <= .05 else "Accrual-heavy"
+    health = financial_health(criteria)
+    return {
+        "financial_health": health,
+        "piotroski_values": {key: (left, right) for key, (left, right, _) in comparisons.items()},
+        "piotroski_score": health["score"] if health["max_score"] else None,
+        "piotroski_passed": health["score"],
+        "piotroski_assessed": health["max_score"], "piotroski_criteria": criteria, "altman_z": z,
+        "altman_zone": zone,
+        "accrual_ratio": accrual,
+        "accrual_flag": label,
+    }
+
+
+NONPOSITIVE_FCF = "N/A (Negative Base FCF)"
+FCF_NOTE = "Free cash flow is zero or negative, so the model has no positive starting value to grow."
+
+
+def reverse_dcf(fcf, market_cap, wacc=.10, terminal_growth=.03):
+    fcf, market_cap = number(fcf), number(market_cap)
+    wacc, terminal_growth = number(wacc), number(terminal_growth)
+    if fcf is None:
+        return "N/A (Missing FCF)"
+    if fcf <= 0:
+        return NONPOSITIVE_FCF
+    if market_cap is None or market_cap <= 0:
+        return "N/A (Missing Market Cap)"
+    if (number(wacc) is None or number(terminal_growth) is None
+            or not wacc > terminal_growth > -1):
+        return "N/A (Invalid Discount Assumptions)"
+
+    def value(growth):
+        _, pv, _, terminal = discounted_flows(fcf, growth, wacc, terminal_growth)
+        return pv + terminal
+
+    low, high = -.30, .60
+    if not value(low) <= market_cap <= value(high):
+        return "N/A (Outside -30% to +60%)"
+    for _ in range(60):
+        mid = (low + high) / 2
+        if value(mid) < market_cap:
+            low = mid
+        else:
+            high = mid
+    return (low + high) / 2
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def earnings_dates(ticker):
+    company = yf.Ticker(ticker)
+    today = date.today()
+    result = {}
+    try:
+        dates = company.get_earnings_dates(limit=12)
+        if dates is not None:
+            for stamp, row in dates.sort_index().iterrows():
+                day = stamp.date()
+                actual = number(row.get("Reported EPS"))
+                if day <= today and actual is not None:
+                    result.setdefault("reported_dates", []).append(day.isoformat())
+                    estimate = number(row.get("EPS Estimate"))
+                    surprise = number(row.get("Surprise(%)")) if estimate is None else actual - estimate
+                    if surprise is not None:
+                        result.setdefault("surprises", {})[day.isoformat()] = (surprise > 0) - (surprise < 0)
+                    result.update(last=day.isoformat(), actual=actual, estimate=estimate)
+                elif day > today:
+                    result.setdefault("next", day.isoformat())
+    except Exception as exc:
+        LOG.info("Yahoo earnings history unavailable for %s (%s)", ticker, type(exc).__name__)
+    if "next" not in result:
+        try:
+            upcoming = [d for d in company.calendar.get("Earnings Date", []) if d > today]
+            if upcoming:
+                result["next"] = min(upcoming).isoformat()
+        except Exception as exc:
+            LOG.info("Yahoo calendar unavailable for %s (%s)", ticker, type(exc).__name__)
+    return result
+
+
+def yahoo_history(symbol):
+    return yf.Ticker(symbol).history(period="2y", auto_adjust=True, timeout=12)
+
+
+def history(symbol, issues, *, include_volume=False):
+    table = frame(safe(f"{symbol} history", lambda: yahoo_history(symbol), None, issues))
+    close = pd.to_numeric(table.get("Close", pd.Series(dtype=float)), errors="coerce").dropna()
+    close = close[close > 0].sort_index()
+    close.index = pd.DatetimeIndex(close.index).tz_localize(None).normalize()
+    close = close[~close.index.duplicated(keep="last")]
+    if not include_volume:
+        return close
+    volume = pd.to_numeric(table.get("Volume", pd.Series(dtype=float)), errors="coerce")
+    volume.index = pd.DatetimeIndex(volume.index).tz_localize(None).normalize()
+    return close, volume[~volume.index.duplicated(keep="last")].reindex(close.index)
+
+
+def price_action(close, spy):
+    prices = close.rename("Close").to_frame()
+    for window in (50, 200):
+        prices[f"SMA {window}"] = close.rolling(window).mean()
+    if not prices.empty and isinstance(prices.index, pd.DatetimeIndex):
+        prices = prices.loc[prices.index[-1] - pd.DateOffset(years=1):]
+        close = prices["Close"]
+    changes = close.diff().dropna()
+    rsi = None
+    if len(changes) >= 14:
+        gains, losses = changes.clip(lower=0), -changes.clip(upper=0)
+        average_gain, average_loss = gains.iloc[:14].mean(), losses.iloc[:14].mean()
+        for gain, loss in zip(gains.iloc[14:], losses.iloc[14:]):
+            average_gain = (13 * average_gain + gain) / 14
+            average_loss = (13 * average_loss + loss) / 14
+        rsi = 100 - 100 / (1 + average_gain / average_loss) if average_loss else (100.0 if average_gain else 50.0)
+    # Align window endpoints for different exchange calendars without requiring identical daily sessions.
+    aligned = pd.concat([close.rename("stock"), spy.rename("spy")], axis=1, join="inner").dropna()
+    alpha = None
+    if len(aligned) >= 2 and (aligned.index[-1] - aligned.index[0]).days >= 330:
+        returns = aligned.iloc[-1] / aligned.iloc[0] - 1
+        alpha = number((returns["stock"] - returns["spy"]) * 100)
+    annual_return = None
+    if len(close) >= 2 and (close.index[-1] - close.index[0]).days >= 360 and close.iloc[0] > 0:
+        annual_return = number((close.iloc[-1] / close.iloc[0] - 1) * 100)
+    latest = prices.iloc[-1] if not prices.empty else {}
+    return {"history": prices, "sma50": number(latest.get("SMA 50")),
+            "sma200": number(latest.get("SMA 200")), "adjusted_close": number(latest.get("Close")),
+            "return_1y_pct": annual_return, "rsi14": number(rsi), "alpha_pct": alpha,
+            "drawdown_pct": number((close.iloc[-1] / close.max() - 1) * 100) if len(close) else None}
+
+
+_sec_lock = threading.Lock()
+_next_sec_request = 0.0
+
+
+def sec_user_agent():
+    try:
+        value = st.secrets.get("SEC_USER_AGENT")
+    except (FileNotFoundError, KeyError):
+        value = None
+    return str(value or "").strip() or os.environ.get("SEC_USER_AGENT", "").strip()
+
+
+def sec_response(url):
+    header = sec_user_agent()
+    if not header:
+        raise requests.RequestException("Add SEC_USER_AGENT to .streamlit/secrets.toml for SEC filings.")
+    # Share a conservative request budget across Streamlit sessions and workers.
+    global _next_sec_request
+    with _sec_lock:
+        time.sleep(max(0, _next_sec_request - time.monotonic()))
+        _next_sec_request = time.monotonic() + 0.15
+    response = requests.get(url, headers={"User-Agent": header}, timeout=(5, 10))
+    response.raise_for_status()
+    return response
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def sec_json(url):
+    return sec_response(url).json()
+
+
+# Also supplies the quick picks when EDGAR is unavailable.
+_MAJOR_COMPANIES = {
+    "SPCX": "Space Exploration Technologies Corp.", "TSM": "Taiwan Semiconductor Manufacturing Co.",
+    "BA": "Boeing Co.",
+    "MSFT": "Microsoft Corporation", "NVDA": "NVIDIA Corporation",
+    "ABBV": "AbbVie Inc.", "JPM": "JPMorgan Chase & Co.",
+    "WMT": "Walmart Inc.", "AAPL": "Apple Inc.", "AMZN": "Amazon.com, Inc.",
+    "GOOGL": "Alphabet Inc.", "GOOG": "Alphabet Inc.", "META": "Meta Platforms, Inc.",
+    "BRK-B": "Berkshire Hathaway Inc.", "TSLA": "Tesla, Inc.", "AVGO": "Broadcom Inc.",
+    "LLY": "Eli Lilly and Company", "V": "Visa Inc.", "MA": "Mastercard Incorporated",
+    "UNH": "UnitedHealth Group Incorporated", "XOM": "Exxon Mobil Corporation",
+    "JNJ": "Johnson & Johnson", "COST": "Costco Wholesale Corporation",
+    "HD": "Home Depot, Inc.", "PG": "Procter & Gamble Company", "BAC": "Bank of America Corporation",
+    "KO": "Coca-Cola Company", "PEP": "PepsiCo, Inc.", "NFLX": "Netflix, Inc.",
+    "AMD": "Advanced Micro Devices, Inc.", "CRM": "Salesforce, Inc.", "ORCL": "Oracle Corporation",
+    "GS": "Goldman Sachs Group, Inc.", "DIS": "Walt Disney Company", "IBM": "International Business Machines Corporation",
+}
+
+
+def _company_name(value):
+    words = re.sub(r"[^\w]+", " ", value.casefold().replace("&", " and ")).strip()
+    return re.sub(r"(?:\s+(?:incorporated|inc|corp|corporation|limited|ltd|plc|co|company))+$", "", words)
+
+
+POPULAR_TICKERS = ("MSFT", "NVDA", "AAPL", "SPCX", "ABBV", "JPM", "GOOGL", "AMZN", "META", "TSLA", "COST")
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _sec_directory():
+    rows = sec_json("https://www.sec.gov/files/company_tickers.json")
+    companies, ciks = {}, {}
+    for row in rows.values():
+        ticker = str(row.get("ticker") or "").strip().upper()
+        title = " ".join(str(row.get("title") or "").split())
+        if title and SYMBOL.fullmatch(ticker):
+            companies.setdefault(ticker, title)
+            if row.get("cik_str") is not None:
+                ciks.setdefault(ticker, int(row["cik_str"]))
+    if not companies:
+        raise ValueError("SEC returned no usable company tickers")
+    return companies, ciks
+
+
+# Retry outages after five minutes without shortening the successful SEC cache.
+@st.cache_data(ttl=300, show_spinner=False)
+def get_company_directory():
+    """Return pinned symbols first, then the rest in ticker order."""
+    try:
+        companies, _ = _sec_directory()
+        source = "SEC"
+    except (requests.RequestException, ValueError, AttributeError, TypeError) as exc:
+        LOG.warning("SEC company directory unavailable (%s): %s", type(exc).__name__, exc)
+        source = "offline SEC snapshot"
+        try:
+            companies = json.loads(Path(__file__).with_name("sec_companies.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            LOG.warning("Offline SEC snapshot unavailable: %s", error)
+            companies, source = _MAJOR_COMPANIES.copy(), "curated list"
+    for symbol in POPULAR_TICKERS:
+        companies.setdefault(symbol, _MAJOR_COMPANIES[symbol])
+    ordered = {symbol: companies[symbol] for symbol in POPULAR_TICKERS}
+    ordered.update(sorted(companies.items()))
+    print(f"Security Search: loaded {len(ordered):,} tickers from {source}", flush=True)
+    return ordered
+
+
+@st.cache_data(ttl=3600, max_entries=256, show_spinner=False)
+def verify_yahoo_symbol(query):
+    """Look up the requested symbol directly, independent of Yahoo search rankings."""
+    try:
+        metadata = yf.Ticker(query).get_history_metadata()
+        return (metadata.get("symbol") or "").strip().upper() == query
+    except Exception as exc:
+        LOG.warning("Ticker lookup unavailable for %s: %s", query, exc)
+        return False
+
+
+@st.cache_data(ttl=3600, max_entries=256, show_spinner=False)
+def _search_equity(query):
+    try:
+        quotes = yf.Search(query, max_results=5).quotes
+        for quote in quotes or []:
+            symbol = str(quote.get("symbol") or "").strip().upper()
+            if quote.get("quoteType") == "EQUITY" and symbol == query and SYMBOL.fullmatch(symbol):
+                return symbol
+    except Exception as exc:
+        LOG.warning("Company search unavailable: %s", exc)
+    return ""
+
+
+COMMON_ALIASES = {
+    "spacex": "SPCX", "google": "GOOGL", "alphabet": "GOOGL", "facebook": "META",
+    "jp morgan": "JPM", "jpmorgan": "JPM", "berkshire": "BRK-B", "coca cola": "KO",
+    "coke": "KO", "tsmc": "TSM", "taiwan semiconductor": "TSM", "amd": "AMD",
+    "boeing": "BA", "amazon": "AMZN", "microsoft": "MSFT", "apple": "AAPL",
+    "nvidia": "NVDA", "tesla": "TSLA",
+}
+
+
+def _search_key(text):
+    return "".join(c for c in text.casefold() if c.isalnum())
+
+
+
+
+def _search_index(universe):
+    return tuple((symbol, _search_key(symbol), _search_key(title))
+                 for symbol, title in universe.items())
+
+
+@st.cache_resource(ttl=86400, show_spinner=False)
+def _live_directory():
+    universe = get_company_directory()
+    return universe, _search_index(universe)
+
+
+def _rank_matches(raw, universe, index):
+    key = _search_key(raw)
+    if not key or len(raw) > 200:
+        return {}
+    ranked = {}
+
+    def offer(symbol, tier, quality, length):
+        score = (tier, quality, symbol not in _MAJOR_COMPANIES, length, symbol)
+        if symbol not in ranked or score < ranked[symbol]:
+            ranked[symbol] = score
+
+    for alias, symbol in COMMON_ALIASES.items():
+        name = _search_key(alias)
+        if symbol in universe and name.startswith(key):
+            offer(symbol, 2, name != key, len(name))
+
+    for symbol, ticker, name in index:
+        if ticker == key:
+            offer(symbol, 1, symbol != raw.upper(), len(symbol))
+        elif ticker.startswith(key):
+            offer(symbol, 3, 0, len(symbol))
+        if key in name:
+            exact = name == key or _search_key(_company_name(universe[symbol])) == key
+            offer(symbol, 4, 0 if exact else 1 if name.startswith(key) else 2, len(name))
+
+    return ranked
+
+
+def search_ticker_suggestions(searchterm: str) -> list[tuple[str, str]]:
+    """Return display labels and symbols in server rank order, including alternatives."""
+    raw = (searchterm or "").strip()
+    universe, index = _live_directory()
+    symbols = POPULAR_TICKERS
+    if raw:
+        ranked = _rank_matches(raw, universe, index)
+        symbols = sorted(ranked, key=ranked.get)[:8]
+    return [(f"{symbol} · {universe[symbol]}", symbol) for symbol in symbols if symbol in universe]
+
+
+def resolve_ticker_query(query, universe):
+    """Rank a ticker-to-title mapping. Return a symbol or up to five (symbol, title) choices."""
+    raw = (query or "").strip()
+    if raw.upper() in universe:
+        return raw.upper(), []
+    ranked = _rank_matches(raw, universe, _search_index(universe))
+    if not ranked:
+        return None, []
+    choices = sorted(ranked, key=ranked.get)[:5]
+    best = choices[0]
+    tier, quality = ranked[best][:2]
+    unique_exact_name = quality == 0 and all(ranked[s][:2] != (4, 0) for s in choices[1:])
+    if tier < 4 or len(choices) == 1 or unique_exact_name:
+        return best, []
+    return None, [(s, universe[s]) for s in choices]
+
+
+def search_companies(query):
+    """Also accept exact non-SEC equity symbols, never a provider's fuzzy first hit."""
+    raw = (query or "").partition(" · ")[0].strip()
+    symbol, choices = resolve_ticker_query(raw, get_company_directory())
+    if symbol or choices or not SYMBOL.fullmatch(raw.upper()):
+        return symbol, choices
+    return _search_equity(raw.upper()) or None, []
+
+
+def resolve_ticker(query: str) -> str:
+    """Preserve the single-symbol interface for callers without a suggestion UI."""
+    symbol, _ = search_companies(query)
+    return symbol or ""
+
+
+def sec_symbols():
+    return _sec_directory()[1]
+
+
+def business_overview(text):
+    """Keep the opening two sentences without splitting corporate suffixes or initials."""
+    clean = " ".join(str(text or "").split())
+    parts = re.split(r"(?<!\bInc\.)(?<!\bLtd\.)(?<!\bCorp\.)(?<!\bCo\.)(?<!\b[A-Z]\.)(?<=[.!?])\s+(?=[A-Z0-9])", clean, maxsplit=2)
+    return " ".join(parts[:2])
+
+
+def filing_title(form):
+    code = str(form).strip().removeprefix("Form ")
+    labels = {"10-K": "Annual Report", "10-Q": "Quarterly Report", "8-K": "Current Report",
+              "20-F": "Foreign Issuer Annual Report", "40-F": "Canadian Issuer Annual Report",
+              "6-K": "Foreign Issuer Report"}
+    return f"Form {code} — {labels[code]}" if code in labels else f"Form {code}"
+
+
+def sec_cik(symbol):
+    cik = {"MSFT": 789019, "NVDA": 1045810}.get(symbol)
+    if cik is None:
+        cik = sec_symbols().get(symbol.replace(".", "-"))
+    return cik
+
+
+def filings(symbol):
+    cik = sec_cik(symbol)
+    if cik is None:
+        return []
+    recent = sec_json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json")["filings"]["recent"]
+    rows = []
+    descriptions = recent.get("primaryDocDescription") or []
+    for index, (form, date, accession, document) in enumerate(zip(
+        recent["form"], recent["filingDate"], recent["accessionNumber"], recent["primaryDocument"],
+    )):
+        if form not in {"10-K", "10-Q", "8-K", "20-F", "40-F", "6-K"}:
+            continue
+        description = descriptions[index] if index < len(descriptions) else None
+        rows.append({"form": form, "filingDate": date, "date": date, "description": description or form, "title": filing_title(form),
+                     "url": f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{document}"})
+    return rows
+
+
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def yahoo_quote(symbol):
+    return yf.Ticker(symbol).info
+
+
+PENCE = {"GBp", "GBX"}
+# Yahoo quotes these in pence. Per-share earnings, dividends and market cap already arrive in pounds.
+_PENCE_FIELDS = ("currentPrice", "regularMarketPrice", "previousClose", "regularMarketPreviousClose", "open",
+                 "regularMarketOpen", "dayHigh", "dayLow", "regularMarketDayHigh", "regularMarketDayLow",
+                 "fiftyTwoWeekHigh", "fiftyTwoWeekLow", "fiftyDayAverage", "twoHundredDayAverage",
+                 "targetMeanPrice", "targetMedianPrice", "targetHighPrice", "targetLowPrice", "bid", "ask")
+
+
+def pence_to_pounds(info):
+    """Return a London quote in pounds. Other quotes pass through unchanged."""
+    if info.get("currency") not in PENCE:
+        return info
+    out = dict(info, currency="GBP", quoted_in_pence=True)
+    for key in _PENCE_FIELDS:
+        value = number(out.get(key))
+        if value is not None:
+            out[key] = value / 100
+    return out
+
+
+def quote(symbol, issues):
+    return pence_to_pounds(mapping(safe(f"{symbol} company profile", lambda: yahoo_quote(symbol), {}, issues)))
+
+
+UNSUPPORTED_KINDS = {"CRYPTOCURRENCY": "Cryptocurrencies", "INDEX": "Market indices",
+                     "CURRENCY": "Currency pairs", "FUTURE": "Futures contracts", "OPTION": "Options"}
+
+
+def unsupported_reason(data):
+    """Explain why a symbol has no company research, or return an empty string."""
+    kind = str(data.get("quoteType") or "").upper()
+    if kind in UNSUPPORTED_KINDS:
+        return (f"Not supported: {UNSUPPORTED_KINDS[kind].lower()} have no company financials. "
+                "Search for a listed company or fund.")
+    if kind in ("", "NONE") and number(data.get("price")) is None:
+        return "Ticker not found, or its data is temporarily unavailable. Check the symbol and try again."
+    return ""
+
+
+def statement_fx_rate(statement, quote_currency, issues):
+    """Quote units per statement unit. Never assume parity for a failed pair."""
+    if not statement or not quote_currency:
+        return None
+    if statement == quote_currency:
+        return 1.0
+    units = {"GBp": ("GBP", 100), "ZAc": ("ZAR", 100), "ILA": ("ILS", 100)}
+    base, base_scale = units.get(statement, (statement, 1))
+    target, target_scale = units.get(quote_currency, (quote_currency, 1))
+    rate = 1.0
+    if base != target:
+        pair = f"{base}{target}=X"
+        info = quote(pair, issues)
+        rate = first(number(info.get("regularMarketPrice")), number(info.get("currentPrice")))
+        if rate is None or rate <= 0:
+            issues.append(f"No usable FX rate for {pair}")
+            return None
+    return rate * target_scale / base_scale
+
+
+def industry_rank(active, candidate):
+    """Exact provider classification first, then explicitly related sub-industries."""
+    def labels(info):
+        return {re.sub("[^a-z0-9]", "", str(info.get(k) or "").lower())
+                for k in ("industryKey", "industry", "Industry")} - {"", "na", "none", "unknown", "nan"}
+    own, other = labels(active), labels(candidate)
+    if own & other:
+        return 0
+    for group in ({"grocerystores", "discountstores"}, {"banksregional", "banksdiversified"},
+                  {"softwareapplication", "softwareinfrastructure"},
+                  {"insurancepropertycasualty", "insurancediversified"}):
+        if own & group and other & group:
+            return 1
+    return None
+
+
+def forward_pe_multiple(reported, price, forward_eps):
+    """Only a missing provider multiple permits a price/forecast fallback."""
+    value = number(reported)
+    if value is None:
+        price, eps = number(price), number(forward_eps)
+        if price and price > 0 and eps and eps > 0:
+            value = number(price / eps)
+    return value if valid_peer_value(value, "Forward P/E") else None
+
+
+def price_to_book(reported, cap, equity, currency=None, reporting=None):
+    if valid_peer_value(reported, "Price / Book"):
+        return number(reported)
+    if currency and reporting and currency != reporting:
+        return None
+    cap, equity = number(cap), number(equity)
+    if cap and cap > 0 and equity and equity > 0:
+        derived = cap / equity
+        if valid_peer_value(derived, "Price / Book"):
+            return derived
+    return None
+
+
+def fund_label(data):
+    kind = str(data.get("quoteType") or (data.get("info") or {}).get("quoteType") or "").upper()
+    if kind == "ETF":
+        return "Exchange-Traded Fund (ETF)"
+    if kind in {"FUND", "MUTUALFUND", "TRUST", "UNITTRUST", "CLOSEDENDFUND"}:
+        return "Investment fund or trust"
+    return ""
+
+
+FUND_NOTICE = ("DCF, corporate SWOT and earnings workflows apply to individual equities. "
+               "Individual-stock peer multiples do not apply to this fund.")
+
+
+def comparable_ev(info, foreign=False):
+    trading = info.get("currency")
+    reporting = info.get("financialCurrency") or info.get("financial_currency") or info.get("reporting_currency")
+    if foreign or (reporting and trading != reporting) or (
+            info.get("enterpriseValueCurrency") and info.get("ebitdaCurrency")
+            and info["enterpriseValueCurrency"] != info["ebitdaCurrency"]):
+        ev_unit = info.get("enterpriseValueCurrency") or trading
+        earnings_unit = info.get("ebitdaCurrency") or reporting
+        ev, earnings = number(info.get("enterpriseValue")), number(info.get("ebitda"))
+        if not ev_unit or ev_unit != earnings_unit or not ev or not earnings or min(ev, earnings) <= 0:
+            return None
+        multiple = number(ev / earnings)
+        pe = number(info.get("trailingPE") or info.get("trailing_pe"))
+        if pe and pe > 0 and (not multiple or not .1 <= multiple / pe <= 10):
+            return None
+        return multiple
+    return number(info.get("enterpriseToEbitda"))
+
+
+def converted_price_sales(cap, sales, fx):
+    """FX is trading-currency units per reporting-currency unit."""
+    cap, sales, fx = map(number, (cap, sales, fx))
+    if None in (cap, sales, fx) or min(cap, sales, fx) <= 0:
+        return None
+    multiple = ratio(cap, sales * fx)
+    return multiple if valid_peer_value(multiple, "P/S") else None
+
+
+def comparison_metrics(info, equity=None):
+    price_sales = number(info.get("priceToSalesTrailing12Months"))
+    if info.get("financialCurrency") and info["financialCurrency"] != info.get("currency"):
+        price_sales = converted_price_sales(info.get("marketCap"), info.get("totalRevenue"),
+                                            info.get("fx_to_quote_currency"))
+    # Yahoo returns debt/equity in percentage points and margins as fractions.
+    financial = is_financial(info.get("sector") or info.get("sectorKey"), info.get("industry") or info.get("industryKey"))
+    return {
+        "Trailing P/E": number(info.get("trailingPE")),
+        "Forward P/E": forward_pe_multiple(info.get("forwardPE"),
+                                           first(number(info.get("currentPrice")), number(info.get("regularMarketPrice"))),
+                                           info.get("forwardEps")),
+        "EV/EBITDA": None if financial else comparable_ev(info),
+        "P/S": price_sales,
+        "Operating Margin (%)": None if financial else percent(number(info.get("operatingMargins"))),
+        "Net Margin (%)": percent(number(info.get("profitMargins"))),
+        "Rev Growth YoY (%)": percent(number(info.get("revenueGrowth"))),
+        "ROE (%)": percent(number(info.get("returnOnEquity"))),
+        "ROA (%)": percent(number(info.get("returnOnAssets"))),
+        "Price / Book": price_to_book(info.get("priceToBook"), info.get("marketCap"),
+                                      first(equity, info.get("totalStockholderEquity")),
+                                      info.get("currency"), info.get("financialCurrency")),
+        "Debt / Equity": None if financial else ratio(number(info.get("debtToEquity")), 100),
+    }
+
+
+def valid_peer_value(value, column):
+    v = number(value)
+    if v is None:
+        return False
+    if column == "ROA (%)":
+        return -50 <= v <= 50
+    if column == "Price / Book":
+        return .05 <= v < 50
+    if column in {"ROE (%)", "ROE"}:
+        return -100 <= v <= 150
+    if column.startswith(("Rev Growth", "Revenue Growth")):
+        return v <= 150
+    if column in {"EV/EBITDA", "EV / EBITDA"}:
+        return 1 <= v < 150
+    if column == "P/S":
+        return 0 < v < 100
+    if column.endswith("P/E"):
+        return 0 < v < 250
+    return column != "Debt / Equity" or v >= 0
+
+
+# Industry keys and display names share the same punctuation-free lookup.
+_CLOUD = "MSFT AAPL GOOGL META AMZN ORCL"
+_RETAIL = "WMT COST TGT KR DG"
+_INDUSTRY_PEERS = {
+    "softwareinfrastructure": _CLOUD,
+    "softwareapplication": "CRM SAP NOW ADBE INTU MSFT",
+    "consumerelectronics": "AAPL SONY DELL HPQ LOGI",
+    "internetcontentinformation": "GOOGL META PINS SNAP BIDU",
+    "internetretail": "AMZN MELI BABA JD EBAY",
+    "discountstores": _RETAIL, "grocerystores": _RETAIL,
+    "banksdiversified": "JPM BAC C WFC GS",
+    "banksregional": "USB PNC TFC FITB MTB",
+    "semiconductors": "NVDA AMD AVGO TSM QCOM",
+    "semiconductorequipmentmaterials": "ASML AMAT LRCX KLAC TER",
+    "aerospacedefense": "RTX LMT BA NOC GD RKLB",
+    "communicationequipment": "CSCO ANET NOK ERIC MSI",
+    "drugmanufacturersgeneral": "LLY JNJ ABBV MRK PFE",
+    "oilgasintegrated": "XOM CVX SHEL BP TTE",
+}
+_SECTOR_PEERS = {
+    "technology": "MSFT AAPL NVDA ORCL IBM AVGO",
+    "financialservices": "JPM BAC WFC GS MS C",
+    "healthcare": "LLY JNJ ABBV UNH MRK ABT",
+    "consumerdefensive": "WMT COST TGT PG KO PEP",
+    "consumercyclical": "AMZN HD LOW MCD SBUX TJX",
+    "communicationservices": "GOOGL META NFLX DIS VZ T",
+    "industrials": "CAT GE RTX HON UPS DE",
+    "energy": "XOM CVX COP SLB EOG SHEL",
+    "basicmaterials": "LIN APD SHW FCX NEM ECL",
+    "realestate": "PLD AMT EQIX SPG O WELL",
+    "utilities": "NEE SO DUK AEP EXC SRE",
+}
+_MARKET_BENCHMARKS = "MSFT WMT JPM JNJ CAT XOM"
+
+
+def _classification(info, field):
+    return re.sub("[^a-z0-9]", "", str(info.get(field) or "").lower())
+
+
+def _benchmarks(info, field, groups, default=""):
+    for name in (field + "Key", field):
+        key = _classification(info, name)
+        if key in groups:
+            return groups[key].split()
+    return default.split()
+
+
+def _leaders(provider, key):
+    if not key:
+        return []
+    try:
+        frame = provider(key).top_companies
+        if not isinstance(frame, pd.DataFrame) or not len(frame.index):
+            return []
+        for col in ("symbol", "Symbol", "Ticker", "ticker"):
+            if col in frame:
+                return frame[col].tolist()
+        return [] if isinstance(frame.index, pd.RangeIndex) else frame.index.tolist()
+    except Exception as exc:
+        LOG.info("Peer leaders unavailable for %s: %s", key, exc)
+        return []
+
+
+def peer_ratio_count(row):
+    """Count eligible comparison cells, counting the multiple column only once."""
+    keys = ("Rev Growth YoY (%)", "Operating Margin (%)", "Net Margin (%)",
+            "ROE (%)", "Trailing P/E", "Debt / Equity")
+    if row.get("financial_institution"):
+        keys = ("Rev Growth YoY (%)", "ROA (%)", "Net Margin (%)", "ROE (%)", "Trailing P/E", "Price / Book")
+    return sum(valid_peer_value(row.get(k), k) for k in keys) + any(
+        valid_peer_value(row.get(k), k) for k in ("EV/EBITDA", "P/S"))
+
+
+@st.cache_data(ttl=3600, max_entries=512, show_spinner=False)
+def _peer_record(peer):
+    """Reuse validated annual statements for discovery and final rendering."""
+    issues = []
+    other = quote(peer, issues)
+    price = first(number(other.get("currentPrice")), number(other.get("regularMarketPrice")))
+    target = number(other.get("targetMeanPrice"))
+    upside = (target / price - 1) * 100 if price and price > 0 and target and target > 0 else None
+    years = safe("Peer annual statements", lambda: statements(yf.Ticker(peer), issues), [], issues)
+    latest = next(iter(years), {})
+    if other.get("financialCurrency") and other["financialCurrency"] != other.get("currency"):
+        other = dict(other, fx_to_quote_currency=statement_fx_rate(other["financialCurrency"], other.get("currency"), issues))
+    metrics = comparison_metrics(other, latest.get("equity"))
+    fcf = number(other.get("freeCashflow"))
+    if other.get("currency") == other.get("financialCurrency") and fcf and fcf > 0:
+        metrics["P/FCF"] = ratio(number(other.get("marketCap")), fcf)
+    metrics["EV/Sales"] = number(other.get("enterpriseToRevenue"))
+    financial = is_financial(other.get("sector") or other.get("sectorKey"),
+                             other.get("industry") or other.get("industryKey"))
+    metrics.update(annual_ratios(latest, financial))
+    metrics["financial_institution"] = financial
+    if peer_ratio_count(metrics) < 3:
+        # Exceptions aren't cached, so transient provider failures can recover.
+        raise ValueError(f"Insufficient comparable ratios for {peer}")
+    return {"Ticker": peer, "Company": other.get("longName") or other.get("shortName") or peer,
+            "industry": other.get("industry"), "industryKey": other.get("industryKey"),
+            "Price ($)": price, "Currency": other.get("currency"), **metrics, "Target Upside (%)": upside}
+
+
+def _valid_record(symbol):
+    try:
+        row = _peer_record(symbol)
+        return row if peer_ratio_count(row) >= 3 else None
+    except Exception as exc:
+        LOG.info("Skipping peer %s: %s", symbol, exc)
+        return None
+
+
+def _resolve_rows(ticker, info, minimum, target, preferred=()):
+    seen = {ticker.strip().upper()}
+    rows = []
+
+    def add(candidates):
+        pending = []
+        for raw in candidates:
+            symbol = str(raw).strip().upper() if isinstance(raw, str) else ""
+            if SYMBOL.fullmatch(symbol) and symbol not in seen:
+                seen.add(symbol)
+                pending.append(symbol)
+        while pending and len(rows) < target:
+            batch = pending[:min(4, target - len(rows))]
+            del pending[:len(batch)]
+            for row in pool.map(_valid_record, batch):
+                if row is not None and not distorted_peer(row):
+                    rows.append(row)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        add(preferred)
+        if len(rows) < target:
+            add(_leaders(yf.Industry, info.get("industryKey")))
+        if len(rows) < target:
+            add(_benchmarks(info, "industry", _INDUSTRY_PEERS))
+        if len(rows) < minimum:
+            add(_leaders(yf.Sector, info.get("sectorKey")))
+        if len(rows) < minimum:
+            add(_benchmarks(info, "sector", _SECTOR_PEERS, _MARKET_BENCHMARKS))
+    return rows
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def resolve_peers_universal(ticker: str, info: dict, min_peers: int = 2, target_peers: int = 4) -> list[str]:
+    """Resolve eligible symbols in order, widening to sector only below the minimum."""
+    minimum = max(1, min_peers)
+    rows = _resolve_rows(ticker, info, minimum, max(minimum, target_peers))
+    return [row["Ticker"] for row in rows]
+
+
+def parse_custom_peers(ticker, text):
+    active = ticker.strip().upper()
+    symbols = (part.strip().upper() for part in text.split(","))
+    return list(dict.fromkeys(s for s in symbols if s and s != active))
+
+
+def peers_table(symbol, info, custom, issues):
+    requested = parse_custom_peers(symbol, custom)
+    if requested:
+        # A manual list is an override, even when only one symbol was supplied.
+        candidates = [s for s in requested if SYMBOL.fullmatch(s)]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            rows = [row for row in pool.map(_valid_record, candidates) if row is not None]
+        loaded = {row["Ticker"] for row in rows}
+        issues.extend(f"Could not load data for '{s}'." for s in requested if s not in loaded)
+        return clean_peers(pd.DataFrame(rows))
+
+    # Only classification metadata belongs in the daily discovery cache key.
+    metadata = {key: info.get(key) for key in ("industryKey", "industry", "sectorKey", "sector")}
+    symbols = resolve_peers_universal(symbol, metadata)
+    rows = [r for s in symbols if (r := _valid_record(s)) is not None]
+    if len(rows) < 2:
+        # A daily selection may outlive its hourly data or a transient outage.
+        rows = _resolve_rows(symbol, metadata, 2, 4, symbols)
+    return clean_peers(pd.DataFrame(rows))
+
+
+def annual_ratios(row, financial):
+    revenue = number(row.get("revenue"))
+    def margin(value):
+        return percent(ratio(number(value), revenue)) if revenue and revenue > 0 else None
+    return {"Gross Margin (%)": None if financial else margin(row.get("gross_profit")),
+            "Operating Margin (%)": None if financial else margin(row.get("operating_income")),
+            "Net Margin (%)": margin(row.get("net_income")),
+            "FCF Margin (%)": None if financial else margin(free_cash_flow(row)),
+            "Debt / Equity": None if financial else number(row.get("true_debt_to_equity"))}
+
+
+def company_news(rows, symbol, name):
+    """Match a company name or a standalone ticker, including cashtags."""
+    base = re.sub(r"(?i)(?:[,\s]+(?:corporation|corp|incorporated|inc|limited|ltd|plc|company|co)\.?)+$", "", str(name or "").strip())
+    patterns = []
+    if symbol:
+        # Short tickers like A and IT are also common English words.
+        token = re.escape(str(symbol).upper())
+        patterns.append(re.compile(rf"(?i)(?<!\w){token}(?!\w)" if len(symbol) > 2
+                                   else rf"(?:\$|\(|:){token}(?!\w)"))
+    if base and base.casefold() != str(symbol).casefold():
+        patterns.append(re.compile(rf"(?<!\w){re.escape(base)}(?!\w)", re.I))
+    return [row for row in rows if any(pattern.search(row.get(field) or "")
+            for pattern in patterns for field in ("title", "summary"))]
+
+
+def headlines(raw):
+    if not isinstance(raw, list):
+        return []
+    rows = []
+    for item in raw:
+        item = mapping(item)
+        content = mapping(item.get("content")) or item
+        summary = str(content.get("summary") or content.get("description") or item.get("summary") or "").strip()
+        title = str(content.get("title") or item.get("title") or "").strip()
+        if title or summary:
+            rows.append({"title": title, "summary": summary,
+                         "source": mapping(content.get("provider")).get("displayName") or content.get("publisher") or item.get("publisher"),
+                         "published": content.get("pubDate") or content.get("displayTime") or item.get("providerPublishTime"),
+                         "url": mapping(content.get("canonicalUrl")).get("url") or content.get("link")})
+    return rows
+
+
+def trailing_income(frame, info, annual):
+    """Prefer consecutive quarters. Never mix annual sales into a trailing margin."""
+    periods = latest_quarters(frame)
+    quote_end = pd.to_datetime(info.get("mostRecentQuarter"), unit="s", utc=True, errors="coerce")
+    cutoff = pd.to_datetime(annual.get("fiscal_date"), utc=True, errors="coerce")
+    end = periods[0][0] if periods else quote_end
+    if pd.notna(quote_end) and (pd.isna(end) or quote_end > end):
+        end, periods = quote_end, []
+    if annual and (pd.isna(cutoff) or pd.isna(end) or end <= cutoff):
+        return {}
+
+    def total(field, quote_key):
+        if periods:
+            for alias in ROWS[field][1:]:
+                if alias in frame.index:
+                    values = [number(frame.iloc[:, i].get(alias)) for _, i in periods]
+                    if None not in values:
+                        return sum(values)
+        if pd.isna(quote_end) or quote_end == end:
+            return number(info.get(quote_key))
+        return None
+
+    return dict(ttm_net_income=total("net_income", "netIncomeToCommon"),
+                ttm_revenue=total("revenue", "totalRevenue"),
+                ttm_period_end=end.date().isoformat() if pd.notna(end) else None)
+
+
+def analyst_consensus(info):
+    """Read the existing Yahoo quote without a separate price-target request."""
+    targets = {}
+    for key in ("low", "mean", "median", "high"):
+        value = number(info.get(f"target{key.title()}Price"))
+        targets[key] = value if value is not None and value > 0 else None
+    count = number(info.get("numberOfAnalystOpinions"))
+    targets["count"] = int(count) if count and count > 0 and count.is_integer() else None
+    return targets
+
+
+def historical_multiples(years, prices):
+    """Match year-end closes to the same fiscal year's earnings and cash flows."""
+    if prices.empty or "Close" not in prices:
+        return {}
+    close = prices["Close"].dropna().sort_index()
+    close.index = pd.to_datetime(close.index).tz_localize(None)
+    samples = {}
+    for row in years[:3]:
+        date = pd.to_datetime(row.get("fiscal_date"), errors="coerce")
+        shares = first(number(row.get("diluted_shares")), number(row.get("shares")))
+        if pd.isna(date) or not shares or shares <= 0:
+            continue
+        window = close.loc[date - pd.Timedelta(days=7):date]
+        if window.empty or not (number(window.iloc[-1]) or 0) > 0:
+            continue
+        cap = float(window.iloc[-1]) * shares
+        cash, debt = number(row.get("total_cash")), number(row.get("debt"))
+        ev = cap + debt - cash if None not in (cash, debt) else None
+        for key, numerator, denominator in [
+            ("historical_pe", cap, row.get("net_income")),
+            ("historical_p_fcf", cap, statement_fcf(row)),
+            ("historical_ev_ebitda", ev, row.get("ebitda")),
+            ("historical_ev_sales", ev, row.get("revenue")),
+        ]:
+            value = ratio(numerator, number(denominator))
+            if value and value > 0:
+                samples.setdefault(key, []).append(value)
+    return {key: median(values) for key, values in samples.items() if len(values) >= 2}
+
+
+@st.cache_data(ttl=3600, max_entries=128, show_spinner=False)
+def yahoo_snapshot(symbol):
+    """Fetch annual history and the latest trailing income and cash flows."""
+    issues = []
+    ticker = yf.Ticker(symbol)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        benchmark = executor.submit(history, "SPY", issues)
+        info = quote(symbol, issues)
+        close, volume = history(symbol, issues, include_volume=True)
+    spy = benchmark.result()
+    pence = bool(info.get("quoted_in_pence"))
+    if pence:
+        close = close / 100
+    prices = price_action(close, spy)
+    prices["history"]["Volume"] = volume
+    prices["spy_close"] = spy.loc[spy.index[-1] - pd.DateOffset(years=1):] if len(spy) else spy
+    if fund_label(info):
+        return info, prices, [], {}, {}, analyst_consensus({}), [], issues
+    years = safe("Annual financial statement normalization", lambda: statements(ticker, issues), [], issues)
+    if len(years) >= 2 and info.get("currency") == info.get("financialCurrency"):
+        past = safe("Historical prices", lambda: ticker.history(period="5y", auto_adjust=False, timeout=12),
+                    pd.DataFrame(), issues)
+        if pence and not past.empty:
+            past = past.copy()
+            for column in ("Close", "Adj Close"):
+                if column in past:
+                    past[column] = past[column] / 100
+        info["normal_multiples"] = safe("Historical multiples", lambda: historical_multiples(years, past), {}, issues)
+    quarters = safe("Quarterly cash flow", lambda: ticker.quarterly_cashflow, None, issues)
+    income = safe("Quarterly income statement", lambda: ticker.quarterly_income_stmt, None, issues)
+    annual = years[0] if years else {}
+    balance = safe("Quarterly balance sheet", lambda: ticker.quarterly_balance_sheet, None, issues)
+    history_periods = resolve_statement_history(ticker, income, quarters, balance, info, issues)
+    info.update(trailing_income(income, info, annual))
+    if isinstance(quarters, pd.DataFrame) and "Capital Expenditures" in quarters.index:
+        quarters = quarters.copy()
+        plural = quarters.loc["Capital Expenditures"]
+        quarters.loc["Capital Expenditure"] = (quarters.loc["Capital Expenditure"].fillna(plural)
+                                               if "Capital Expenditure" in quarters.index else plural)
+    flow = signed_trailing_fcf(quarters, {}, annual)
+    info["fcf_from_quote"] = flow is None
+    spans = latest_quarters(quarters)
+    info["fcf_period_end"] = spans[0][0].date().isoformat() if flow is not None and spans else None
+    if flow is None:
+        flow = signed_trailing_fcf(None, info, annual)
+    info["signed_ttm_fcf"] = flow
+    info["ttm_fcf"] = flow if flow and flow > 0 else None
+    periods = latest_quarters(quarters)
+    if periods and periods[0][0].date().isoformat() == info.get("ttm_period_end"):
+        flows = [number(quarters.iloc[:, i].get("Operating Cash Flow")) for _, i in periods]
+        if None not in flows:
+            info["ttm_cfo"] = sum(flows)
+    ownership = {}
+    for key, attr in (("institutions", "institutional_holders"), ("funds", "mutualfund_holders"),
+                      ("insiders", "insider_transactions"), ("ratings", "upgrades_downgrades")):
+        ownership[key] = frame(safe(attr.replace("_", " "), lambda attr=attr: getattr(ticker, attr), None, issues))
+    if pence:
+        for column in ("currentPriceTarget", "priorPriceTarget"):
+            if column in ownership["ratings"]:
+                ownership["ratings"] = ownership["ratings"].assign(
+                    **{column: pd.to_numeric(ownership["ratings"][column], errors="coerce") / 100})
+    targets = analyst_consensus(info)
+    name = info.get("longName") or info.get("shortName")
+    news = company_news(headlines(safe("Yahoo ticker news", lambda: ticker.news, [], [])), symbol, name)
+    if not news:
+        raw = safe("News", lambda: yf.Search(symbol, news_count=15, timeout=8).news, [], issues)
+        news = company_news(headlines(raw), symbol, name)
+    return info, prices, years, history_periods, ownership, targets, news, issues
+
+
+def normalize_stock_payload(data: dict) -> dict:
+    """Keep the DataFrame contract for tabular feeds, including empty feeds."""
+    out = dict(data)
+    out["industry"] = out.get("industry") or out.get("industryKey")
+    out["sector"] = out.get("sector") or out.get("sectorKey")
+    for key in ("comparison_metrics", "valuation", "analyst_targets", "forensics", "price_action"):
+        out[key] = dict(out.get(key) or {})
+    for key in ("financials", "quarterly_financials", "news", "issues", "filings"):
+        out[key] = list(out.get(key) or [])
+    for key in ("peers", "institutions", "funds", "ratings", "insiders"):
+        if not isinstance(out.get(key), pd.DataFrame):
+            out[key] = pd.DataFrame(out.get(key))
+    if fund_label(out):
+        out["peers"] = pd.DataFrame()
+    foreign = any(str(f.get("form", "")).startswith("20-F") for f in out["filings"])
+    reporting = out.get("financial_currency") or out.get("reporting_currency")
+    trading = out.get("currency") or out.get("trading_currency")
+    if reporting and reporting != trading:
+        sales = first(number(out.get("ttm_revenue")), number((out.get("info") or {}).get("totalRevenue")))
+        out["comparison_metrics"]["P/S"] = converted_price_sales(
+            out.get("market_cap"), sales, out.get("fx_to_quote_currency"))
+    if foreign or (reporting and reporting != trading):
+        out["comparison_metrics"]["EV/EBITDA"] = out["ev_ebitda"] = comparable_ev(out, foreign)
+    rate, price = number(out.get("dividend_rate")), number(out.get("price"))
+    if rate is not None and price and price > 0:
+        shown_price = round(price, 2)
+        out["dividend_yield_pct"] = 100 * round(rate, 2) / shown_price if shown_price else None
+    elif fund_label(out):
+        out["dividend_yield_pct"] = None
+    peers = out["peers"] = clean_peers(out["peers"])
+    if not out.get("peers_resolved") and (out["industry"] or {"industry", "industryKey", "Industry"}.intersection(peers.columns)):
+        ranks = [industry_rank(out, peer) for peer in peers.to_dict("records")]
+        best = min((r for r in ranks if r is not None), default=None)
+        out["peers"] = peers.iloc[[i for i, rank in enumerate(ranks) if best is not None and rank == best]]
+    prices = out["price_action"]
+    prices["history"] = pd.DataFrame(prices.get("history"))
+    for key in ("rsi14", "drawdown_pct"):
+        prices.setdefault(key, None)
+    facts = out["forensics"]
+    for key, value in forensic(out["financials"], out.get("market_cap"), out["sector"], out["industry"]).items():
+        facts.setdefault(key, value)
+    if not facts.get("piotroski_criteria"):
+        facts["piotroski_criteria"] = {}
+    for key in ("price", "currency", "market_cap", "trailing_pe", "forward_pe", "ev_ebitda",
+                "business_summary", "reverse_dcf"):
+        out.setdefault(key, None)
+    out["ticker"] = out.get("ticker") or "Unknown"
+    out["name"] = out.get("name") or out["ticker"]
+    out.setdefault("wacc", .10)
+    out.setdefault("terminal_growth", .03)
+    return out
+
+
+def get_stock_data(ticker_symbol, custom_peers="", wacc=.10, terminal_growth=.03):
+    """Return raw source tables, normalized financials, diagnostics and coverage notes."""
+    symbol = ticker_symbol.strip().upper()
+    if not SYMBOL.fullmatch(symbol):
+        raise ValueError("Enter a Yahoo Finance ticker such as MSFT, 7203.T, or BRK-B.")
+    info, prices, years, history_periods, ownership, targets, news, issues = yahoo_snapshot(symbol)
+    fund = fund_label(info)
+    unsupported = bool(unsupported_reason({"quoteType": info.get("quoteType"), "price": first(
+        number(info.get("currentPrice")), number(info.get("regularMarketPrice")), prices["adjusted_close"])}))
+    sec_issues = []
+    sec, calendar = [], {}
+    if not fund and not unsupported:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            dates = executor.submit(earnings_dates, symbol)
+            sec = safe("SEC EDGAR filings", lambda: filings(symbol), [], sec_issues)
+            calendar = dates.result()
+    issues = [*issues, *sec_issues]
+    prices = prices.copy()
+
+    latest = years[0] if years else {}
+    comparison = comparison_metrics(info, latest.get("equity"))
+    fcf = free_cash_flow(latest)  # Same annual CFO less absolute CapEx as Tab 1.
+    market_cap = number(info.get("marketCap"))
+    quote_price = first(number(info.get("currentPrice")), number(info.get("regularMarketPrice")))
+    price = first(quote_price, prices["adjusted_close"])
+    previous = first(number(info.get("regularMarketPreviousClose")), number(info.get("previousClose")))
+    daily_change = None
+    if quote_price and quote_price > 0:
+        daily_change = (number((quote_price / previous - 1) * 100) if previous and previous > 0
+                        else number(info.get("regularMarketChangePercent")))
+    currency = info.get("currency")
+    financial_currency = info.get("financialCurrency")
+    usd_rate = statement_fx_rate(currency, "USD", issues) if market_cap else None
+
+    # Balance-sheet amounts stay in financial_currency, just like FCF.
+    def balance_input(key, field, positive=False):
+        for raw in [info.get(key)] + [year.get(field) for year in years]:
+            value = number(raw)
+            if value is not None and (value > 0 if positive else value >= 0):
+                return value
+        return None
+
+    shares = balance_input("sharesOutstanding", "shares", positive=True)
+    if shares is None and (market_cap or 0) > 0 and (price or 0) > 0:
+        shares = number(market_cap / price)
+    # The quote can be in minor units or a different currency than the financials.
+    comparable = not (currency and financial_currency and currency != financial_currency)
+    results = forensic(years, market_cap if comparable else None, info.get("sector") or info.get("sectorKey"),
+                       info.get("industry") or info.get("industryKey"))
+    growth = reverse_dcf(fcf, market_cap, wacc, terminal_growth) if comparable or (fcf is not None and fcf <= 0) else "N/A (Currency Mismatch)"
+    peers = pd.DataFrame() if fund or unsupported else safe("Peer benchmarking", lambda: peers_table(symbol, info, custom_peers, issues), pd.DataFrame(), issues)
+    peer_note = ""
+    if not custom_peers.strip() and any(industry_rank(info, row) is None for row in peers.to_dict("records")):
+        peer_note = "The comparison includes broader benchmarks because industry coverage is limited."
+    eps = number(info.get("forwardEps"))
+    trailing_eps = number(info.get("trailingEps"))
+    for label, available in (("Annual financials", years), ("Price history", not prices["history"].empty),
+                             ("SEC filing coverage", sec), ("Peer comparison", len(peers))):
+        if not available and (not fund or label == "Price history"):
+            issues.append(f"No {label.lower()} returned")
+    # Preserve missing observations as nulls, including SMA warm-up periods.
+    def nullable(table):
+        clean = table.replace([float("inf"), -float("inf")], None)
+        return clean.astype(object).where(clean.notna(), None)
+
+    prices["history"] = nullable(prices["history"])
+    peers = nullable(peers)
+    ownership = {key: nullable(table) for key, table in ownership.items()}
+    return normalize_stock_payload({
+        "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "ticker": symbol, "quoteType": info.get("quoteType"), "name": info.get("longName") or info.get("shortName") or symbol,
+        "exchange": info.get("fullExchangeName") or info.get("exchange"), "regularMarketTime": info.get("regularMarketTime"),
+        "sector": info.get("sector") or info.get("sectorKey"), "industry": info.get("industry") or info.get("industryKey"),
+        "employees": number(info.get("fullTimeEmployees")),
+        "hq": ", ".join(filter(None, (info.get("city"), info.get("state") or info.get("country")))),
+        "business_summary": business_overview(info.get("longBusinessSummary")),
+        "business_profile": info.get("longBusinessSummary") or "", "price": price,
+        "currency": currency, "financial_currency": financial_currency,
+        "fx_to_quote_currency": statement_fx_rate(financial_currency, currency, issues),
+        "shares_outstanding": shares,
+        "total_cash": balance_input("totalCash", "total_cash"),
+        "total_debt": balance_input("totalDebt", "debt"),
+        "market_cap_usd": number(market_cap * usd_rate) if market_cap and usd_rate else None,
+        "ttm_ebitda": number(info.get("ebitda")),
+        **{key: info.get(key) for key in ("enterpriseValue", "ebitda", "enterpriseValueCurrency", "ebitdaCurrency")},
+        **(info.get("normal_multiples") or {}),
+        "market_cap": market_cap, "trailing_pe": number(info.get("trailingPE")),
+        "reported_forward_pe": number(info.get("forwardPE")),
+        "forward_pe": forward_pe_multiple(info.get("forwardPE"), price, eps),
+        "roa": number(info.get("returnOnAssets")),
+        "price_to_book": comparison["Price / Book"],
+        "dividend_rate": first(number(info.get("dividendRate")), number(info.get("trailingAnnualDividendRate"))),
+        "trailing_dividend_yield": number(info.get("trailingAnnualDividendYield")),
+        "dividend_yield_pct": number(info.get("dividendYield")),
+        "industryKey": info.get("industryKey"),
+        "beta": number(info.get("beta")), "trailing_eps": trailing_eps,
+        "info": {k: info.get(k) for k in ("freeCashflow", "operatingCashflow", "totalRevenue")},
+        "ttm_fcf": info.get("ttm_fcf"), "ttm_cfo": info.get("ttm_cfo"),
+        "fcf_from_quote": info.get("fcf_from_quote"),
+        "fcf_period_end": info.get("fcf_period_end"),
+        "signed_ttm_fcf": info.get("signed_ttm_fcf"),
+        "ttm_net_income": info.get("ttm_net_income"), "ttm_revenue": info.get("ttm_revenue"),
+        "ttm_period_end": info.get("ttm_period_end"),
+        "rev_growth_yoy": number(info.get("revenueGrowth")),
+        "earnings_growth": number(info.get("earningsGrowth")),
+        "forward_eps": first(eps, trailing_eps),
+        "eps_basis": "Forward EPS" if eps is not None else "Trailing EPS" if trailing_eps is not None else None,
+        "change_1d_pct": daily_change,
+        "fifty_two_week_high": number(info.get("fiftyTwoWeekHigh")),
+        "fifty_two_week_low": number(info.get("fiftyTwoWeekLow")),
+        "short_percent_of_float": number(info.get("shortPercentOfFloat")),
+        "comparison_metrics": {**comparison, **annual_ratios(latest, is_financial(
+            info.get("sector") or info.get("sectorKey"), info.get("industry") or info.get("industryKey")))},
+        "ev_ebitda": comparison["EV/EBITDA"],
+        "recommendation": info.get("recommendationKey"), "analyst_count": targets["count"],
+        **history_periods,
+        "financials": years, "forensics": results, "cash_flow_label": results["accrual_flag"], "free_cash_flow": fcf,
+        "reverse_dcf": growth, "wacc": wacc, "terminal_growth": terminal_growth,
+        "earnings_calendar": calendar,
+        "price_action": prices, "peers": peers, "peers_resolved": True, "peer_note": peer_note,
+        "sectorKey": info.get("sectorKey"), "filings": sec, "news": news,
+        "analyst_targets": targets,
+        **ownership, "issues": sorted(set(issues)),
+    })

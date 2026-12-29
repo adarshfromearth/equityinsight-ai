@@ -1,0 +1,16 @@
+.streamlit/secrets.toml
+.venv/
+__pycache__/
+.env
+.venv-search/
+fii_data.db
+user_notes.json
+tmp/
+output/
+outputs/
+.playwright-mcp/
+.agents/
+.claude/
+.DS_Store
+.env.*
+.streamlit/secrets*.toml
