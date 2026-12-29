@@ -1441,13 +1441,13 @@ def compute_blended_fair_value(data):
     if data.get("quote_unavailable"):
         # One surviving model would swing the verdict, so show no estimate until the quote returns.
         blank = [dict(part, value=None, weight=0, note=QUOTE_GAP) for part in blend["components"]]
-        blend.update(blended_fair_value=None, upside_pct=None, components=blank, agreement_level="On hold until quote data returns")
+        blend.update(blended_fair_value=None, upside_pct=None, components=blank, weight_notes=[], agreement_level="On hold until quote data returns")
     fair = blend["blended_fair_value"]
     gap = valuation_gap_pct(price, fair)
     upside = blend["upside_pct"]
     warning = warning or valuation_warning(data, gap) or (OUTLIER if blend["is_cashflow_outlier"] else None)
     model = "Blended fair value" if fair else "Valuation unavailable"
-    return dict(**blend, **valuation_context(data, dcf), warning=warning, valuation_warning=warning,
+    return dict(**blend, **valuation_context(data, dcf), dcf_flags=dcf_model.dcf_flags(data, dcf), warning=warning, valuation_warning=warning,
                 raw_dcf_fair_value=dcf.get("raw_dcf_fair_value", raw), price=price, fair=fair, model=model, valuation_gap_pct=gap, upside=upside, cases=cases, dcf=dcf,
                 estimated_fair_value=fair, valuation_method=model, dcf_fair_value=raw,
                 rates=rates, scenario_inputs=inputs)

@@ -85,11 +85,18 @@ def test_size_and_rival_rules():
     years = [dict(fiscal_date=f"{y}-12-31", net_income=10, diluted_shares=2) for y in (2024, 2023)]
     closes = pd.DataFrame({"Close": [100, 150]}, index=pd.to_datetime(["2023-12-29", "2024-12-31"]))
     assert fetch.historical_multiples(years, closes)["historical_pe"] == 25
-    for fields in (dict(ttm_fcf=401), dict(financials=[dict(reported_fcf=10)]*2),
-                   dict(analyst_targets={"mean": 1500}), dict(rev_growth_yoy=-.21, analyst_targets={"mean": 600})):
+    for fields in (dict(ttm_fcf=401), dict(financials=[dict(reported_fcf=10)]*2)):
         v = analyzer.compute_blended_fair_value(dict(base, forward_eps=5, peers=[{"Forward P/E":20}], **fields))
         assert v["is_cashflow_outlier"] and v["components"][0]["weight"] == 0
         assert sum(p["weight"] for p in v["components"]) == 1
+    # A runaway target is capped, so a sound DCF is no longer thrown out for the gap it caused.
+    for fields in (dict(analyst_targets={"mean": 1500}), dict(rev_growth_yoy=-.21, analyst_targets={"mean": 600})):
+        v = analyzer.compute_blended_fair_value(dict(base, forward_eps=5, peers=[{"Forward P/E":20}], **fields))
+        assert not v["is_cashflow_outlier"] and [p["weight"] for p in v["components"]] == [.475, .475, .05]
+    # Aligned models that still land too far from the price keep the older exclusion rule.
+    v = model.compute_blended_fair_value(dict(price=100, rev_growth_yoy=-.21, forward_eps=12,
+        peers=[{"Forward P/E": 20}], analyst_targets={"mean": 230}), 145)
+    assert v["is_cashflow_outlier"] and v["components"][0]["weight"] == 0
     assert not model.valuation_warning(dict(base, financials=[dict(reported_fcf=10)]), 1.5)
 
 
@@ -109,12 +116,13 @@ def test_blend_transparency():
     assert model.peer_fair_value(growth)[0] is None
     growth["peers"].append({"Forward P/E": 14})
     result = model.compute_blended_fair_value(growth)
-    assert result["reduced_comps"] and result["blended_fair_value"] == 56
-    assert "peer multiples" in result["divergence_note"]
+    assert result["reduced_comps"] and math.isclose(result["blended_fair_value"], .05 * 12 + .95 * 100)
+    aligned = model.compute_blended_fair_value(dict(growth, forward_eps=5))
+    assert aligned["reduced_comps"] and aligned["blended_fair_value"] == 80 and not aligned["weight_notes"]
     assert "DCF N/A" in analyzer.blend_lines(result, "USD")[1]
     flagged = model.compute_blended_fair_value(base, 200, True)
     assert "DCF N/A" in analyzer.blend_lines(flagged, "USD")[1]
-    for cash, multiple, driver in [(95, 10, "peer multiples"), (10, 40, "DCF cash flow")]:
+    for cash, multiple, driver in [(64, 30, "peer multiples"), (60, 32, "DCF cash flow")]:
         result = model.compute_blended_fair_value(dict(base, forward_eps=2, peers=[{"Forward P/E": multiple}]), cash)
         assert driver in result["divergence_note"]
 
@@ -159,6 +167,71 @@ def test_blended_fair_value():
                     shares_outstanding=5, ttm_revenue=100, total_cash=10, total_debt=20)
     assert model.peer_fair_value(fallback, False)[0] == 130
     assert model.peer_fair_value(fallback, True)[0] == 58
+
+
+def test_outlier_damping():
+    def blend(dcf, comps, target, price=100, **fields):
+        data = dict(price=price, forward_eps=comps / 20 if comps else None, peers=[{"Forward P/E": 20}],
+                    analyst_targets={"mean": target}, **fields)
+        result = model.compute_blended_fair_value(data, dcf)
+        weights = [p["weight"] for p in result["components"]]
+        if result["blended_fair_value"] is None:
+            # A lone DCF excluded by the price-gap rule leaves nothing to weigh.
+            assert result["is_cashflow_outlier"] and weights == [0, 0, 0]
+            return weights, result
+        assert math.isclose(sum(weights), 1) and all(w >= 0 for w in weights), weights
+        assert math.isclose(result["blended_fair_value"],
+                            sum(p["weight"] * (p["value"] or 0) for p in result["components"]))
+        return weights, result
+
+    grid = (None, 5, 30, 60, 100, 170, 240, 900)
+    for price in (None, 100):
+        for dcf in grid:
+            for comps in grid:
+                for target in grid:
+                    if dcf or comps or target:
+                        blend(dcf, comps, target, price)
+    # Exactly at a threshold is still aligned.
+    for dcf, expected in [(57, .4), (56, .15), (40, .15), (39, .05), (100, .4), (175, .4), (176, .15), (249, .15)]:
+        weights, result = blend(dcf, 100, 100)
+        assert math.isclose(weights[0], expected), (dcf, weights)
+        assert math.isclose(weights[1], 2 * weights[2]), "the rest is shared pro rata"
+        assert bool(result["weight_notes"]) == (expected < .4)
+        assert result["components"][0]["value"] == dcf, "raw value stays visible"
+    # An extreme DCF is cut with or without the older price-gap exclusion.
+    weights, result = blend(260, 100, 100, 110)
+    assert weights[0] == .05 and result["weight_notes"] == [
+        "DCF weight reduced to 5% — diverges sharply from peers and analyst targets"]
+    assert blend(900, 100, 100)[0][0] == 0
+    # Runaway peers must not make the target or the DCF look wrong (the ADBE pattern).
+    weights, result = blend(489, 968, 232, 207)
+    assert [round(w, 4) for w in weights] == [.15, .05, .8] and not result["is_cashflow_outlier"]
+    # Two models that run away together cannot outvote a target near the price.
+    weights, _ = blend(240, 900, 100)
+    assert weights[2] >= .8, weights
+    # With two models the price breaks the tie. Without a price neither can be blamed.
+    assert blend(None, 300, 110)[0] == [0, .05, .95]
+    assert blend(None, 300, 110, None)[1]["weight_notes"] == []
+    assert blend(None, 900, None)[0] == [0, 1, 0]
+    # The MSFT pattern: heavy CapEx explains a low DCF, so standard weights stay. Otherwise it is cut.
+    heavy = dict(ttm_statement=dict(cfo=100, capex=-69))
+    weights, result = blend(169.54, 717.76, 635.32, 463.73, **heavy)
+    assert weights == [.4, .4, .2] and "kept at 40%" in result["weight_notes"][0]
+    assert blend(169.54, 717.76, 635.32, 463.73)[0][0] == .05
+    assert blend(260, 100, 100, 110, **heavy)[0][0] == .05, "heavy CapEx never excuses a high DCF"
+    assert blend(100, 120, 110)[0] == [.4, .4, .2]
+
+    dcf = dict(status="ok", pv_tv=81, enterprise_value=100, projection_growth_rate=15)
+    flags = model.dcf_flags(dict(trailing_eps=10, forward_eps=10.5), dcf)
+    assert len(flags) == 2 and "81%" in flags[0] and "5.0% growth outlook" in flags[1]
+    assert not model.dcf_flags(dict(trailing_eps=10, forward_eps=11.2), dict(dcf, pv_tv=80))
+    assert not model.dcf_flags({}, dict(dcf, pv_tv=80)) and not model.dcf_flags({}, {"status": "unavailable"})
+
+    note = result["weight_notes"][0]
+    with patch.object(ui, "st") as display:
+        ui.estimate_breakdown(dict(result, raw_dcf_fair_value=169.54, dcf_flags=flags), str)
+        for line in (note, *flags):
+            display.caption.assert_any_call(line)
 
 
 def test_turnaround_breakout():
@@ -2367,6 +2440,9 @@ def test_report_guardrails():
     base = dict(ticker="DEMO", name="Example Inc.", currency="USD", price=100,
                 peers=[{"Ticker": "OTHER", "Debt / Equity": 1, "Trailing P/E": 20, "EV/EBITDA": 10}])
     assert "FY N/A" in render(base)
+    text = render(dict(base, forward_eps=15, peers=[{"Ticker": "OTHER", "Forward P/E": 20}], analyst_targets={"mean": 110}))
+    assert text.count("Comps weight reduced to 5% — diverges sharply from analyst targets and the current price") == 2
+    assert "Comps 5.00%" in text and "Comps $300.00" in text
     assert all(ui.signed_percent(v) == "0.0%" for v in (-.04, 0, .04))
     assert ui.signed_percent(.06) == "+0.1%"
     reit = dict(base, industry="Retail REIT", price=115.27, dividend_rate=5.66,
@@ -2593,6 +2669,7 @@ def offline():
     test_size_and_rival_rules()
     test_blend_transparency()
     test_blended_fair_value()
+    test_outlier_damping()
     test_cashflow_outliers()
     test_gap_and_gates()
     test_turnaround_breakout()

@@ -272,6 +272,10 @@ def pdf(b):
         weights, inputs = blend_lines(b["valuation"], d.get("currency"))
         text(LEFT, 263+drop, WIDTH, 12, weights, 8.5, True, exact=True)
         text(LEFT, 275+drop, WIDTH, 12, inputs, 8.5, True, exact=True)
+        notes = b["valuation"]["weight_notes"]
+        if notes:
+            more = "  (more on page 3)" if len(notes) > 1 else ""
+            text(LEFT, 287+drop, WIDTH, 12, notes[0] + more, 8, ink=MUTED)
         market_snapshot()
 
     calendar = d.get("earnings_calendar") or {}
@@ -565,8 +569,16 @@ def pdf(b):
         method = ("Rapid growth and losses reduce the peer weight to match consensus. "
                   if valuation["reduced_comps"] else
                   "Base weights are 40% discounted cash flow (DCF), 40% peer multiples and 20% analyst consensus. ")
-        y = text(LEFT, y, WIDTH, 31, method +
-                 "We exclude missing or nonpositive values and flagged DCF estimates, then rescale eligible weights to 100%.", 9)
+        y = text(LEFT, y, WIDTH, 46, method +
+                 "We exclude missing or nonpositive values and flagged DCF estimates, then rescale eligible weights to 100%. "
+                 "An estimate above 1.75x or below 0.57x its reference is capped at 15%, and above 2.5x or below 0.40x at 5%. "
+                 "The reference is the median of the other estimates, plus the price when fewer than three remain. "
+                 "A low DCF keeps its weight when heavy CapEx explains it.", 9)
+        raw = valuation.get("raw_dcf_fair_value")
+        excluded = ([f"DCF excluded at 0% — raw estimate {starter_price(raw, d.get('currency'))}"]
+                    if raw is not None and not valuation["components"][0]["value"] else [])
+        for line in excluded + valuation["weight_notes"] + valuation["dcf_flags"]:
+            y = text(LEFT, y+2, WIDTH, 14, line, 9)
         if valuation["divergence_note"]:
             y = text(LEFT, y+4, WIDTH, 14, valuation["divergence_note"], 9, True)
         return note(y+5, "These quantitative estimates rely on third-party data. Market quotes may be delayed and SEC 13F "

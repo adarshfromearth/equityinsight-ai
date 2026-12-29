@@ -1004,6 +1004,8 @@ def estimate_breakdown(valuation, money):
 
     st.write(" · ".join(map(weight_label, parts)))
     kpi_rows([(names[p["name"]], money(p["value"])) for p in parts])
+    for note in valuation.get("weight_notes", []) + valuation.get("dcf_flags", []):
+        st.caption(note)
     st.caption(valuation["agreement_level"])
     st.caption("Peer comparison · " + parts[1]["note"])
     if not valuation.get("valuation_warning"):
@@ -1453,6 +1455,8 @@ def valuation_sensitivity(data, analyst):
     for line in (dcf_inputs_line(data, result), capex_note(data, result)):
         if line:
             st.caption(_currency_text(line))
+    for note in valuation["weight_notes"] + valuation["dcf_flags"]:
+        st.caption(note)
     if valuation["divergence_note"]:
         st.info(valuation["divergence_note"])
     if valuation["reduced_comps"] or not valuation["components"][1]["value"]:

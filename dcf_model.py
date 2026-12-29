@@ -1,7 +1,8 @@
 """Ten-year two-stage DCF. Rates are decimals and amounts use reporting currency."""
 import re
 from decimal import Decimal
-from math import isfinite
+from fractions import Fraction
+from math import isfinite, log
 from numbers import Real
 from statistics import median
 
@@ -161,6 +162,15 @@ def earnings_weight(data):
     return .60 if conversion < .55 else .50 if conversion < .70 else 0.
 
 
+def growth_outlook(data):
+    """Forward EPS growth when available, else the latest reported growth."""
+    eps, forward = number(data.get("trailing_eps")), number(data.get("forward_eps"))
+    if (eps or 0) > 0 and (forward or 0) > 0 and data.get("eps_basis") != "Trailing EPS":
+        return forward / eps - 1
+    outlook = number(data.get("earnings_growth"))
+    return outlook if outlook is not None else number(data.get("rev_growth_yoy"))
+
+
 def default_dcf_rates(data):
     """Give equal weight to median historical growth and the available outlook."""
     years = (data.get("financials") or [])[:4]
@@ -176,13 +186,7 @@ def default_dcf_rates(data):
             latest, oldest = metric(years[0]), metric(years[-1])
             if (latest or 0) > 0 and (oldest or 0) > 0:
                 trends.append((latest / oldest)**(1 / (len(years)-1)) - 1)
-    eps, forward = number(data.get("trailing_eps")), number(data.get("forward_eps"))
-    if (eps or 0) > 0 and (forward or 0) > 0 and data.get("eps_basis") != "Trailing EPS":
-        outlook = forward / eps - 1
-    else:
-        outlook = number(data.get("earnings_growth"))
-    if outlook is None:
-        outlook = number(data.get("rev_growth_yoy"))
+    outlook = growth_outlook(data)
     if outlook is not None:
         trends = [median(trends), outlook] if trends else [outlook]
     growth = median(trends) if trends else DEFAULT_DCF_RATES[0]
@@ -710,6 +714,86 @@ def peer_fair_value(data, outlier=False, excluded=None):
 
 ESTIMATES_FAR_APART = "Estimates are far apart"
 
+# (low, high, weight cap), most divergent first. Ratios compare a model with its reference.
+DIVERGENCE_CAPS = ((.40, 2.5, Fraction(5, 100)), (.57, 1.75, Fraction(15, 100)))
+TERMINAL_SHARE_LIMIT = .80
+
+
+def divergence_cap(ratio):
+    """Return the weight cap for a model at this multiple of its reference, if any."""
+    return next((cap for low, high, cap in DIVERGENCE_CAPS if ratio < low or ratio > high), None)
+
+
+def damp_weights(values, base, price=None, explained_low=()):
+    """Cap models that diverge from the others and share the rest pro rata.
+
+    The reference is the median of the other models, plus the price when fewer than
+    three remain. The model farthest from the price is judged first and then leaves the
+    pool, so one runaway estimate cannot make a sound one look divergent. Models named
+    in explained_low keep their weight when low. Weights are fractions summing to one.
+    """
+    total = sum(base.values())
+    weights = {name: Fraction(units) / total for name, units in base.items()}
+    price = price if price and price > 0 else None
+    pool, capped, notes = dict(values), {}, []
+    if len(pool) + bool(price) < 3:
+        return weights, notes
+    center = price or median(pool.values())
+
+    def distance(value):
+        return abs(log(value / center))
+
+    def find():
+        for name in sorted(pool, key=lambda n: distance(pool[n]), reverse=True):
+            others = [n for n in pool if n != name]
+            points = [pool[n] for n in others]
+            if len(pool) < 3 and price:
+                points.append(price)
+            reference = median(points)
+            cap = divergence_cap(pool[name] / reference)
+            # A model nearer the price than its reference is not the one that ran away.
+            if cap is not None and distance(pool[name]) > distance(reference):
+                return name, others, cap, pool[name] < reference
+        return None
+
+    while len(pool) > 1 and (found := find()):
+        name, others, cap, low = found
+        kept = low and name in explained_low
+        if not kept:
+            capped[name] = min(weights[name], cap)
+        notes.append((name, others, len(pool) < 3 and bool(price), cap, kept))
+        del pool[name]
+    if capped:
+        free = 1 - sum(capped.values())
+        rest = sum(w for n, w in weights.items() if n not in capped)
+        weights = {n: capped[n] if n in capped else w / rest * free for n, w in weights.items()}
+    return weights, notes
+
+
+def weight_note(weights, name, others, priced, cap, kept):
+    """One plain line on why a model has the weight it has."""
+    labels = {"DCF": "the cash flow estimate", "Comps": "peers", "Consensus": "analyst targets"}
+    against = " and ".join([labels[n] for n in others] + (["the current price"] if priced else []))
+    weight = f"{float(weights[name]):.1%}".replace(".0%", "%")
+    if kept:
+        return f"{name} weight kept at {weight} — far below {against}, but heavy CapEx is holding down free cash flow"
+    sharply = " sharply" if cap == DIVERGENCE_CAPS[0][2] else ""
+    return f"{name} weight reduced to {weight} — diverges{sharply} from {against}"
+
+
+def dcf_flags(data, dcf):
+    """Assumption checks to show next to the DCF. They do not change its weight."""
+    if dcf.get("status") != "ok":
+        return []
+    flags = []
+    share = dcf["pv_tv"] / dcf["enterprise_value"]
+    if share > TERMINAL_SHARE_LIMIT:
+        flags.append(f"DCF check · {share:.0%} of business value comes from cash after year 10 (above {TERMINAL_SHARE_LIMIT:.0%})")
+    growth, outlook = dcf["projection_growth_rate"] / 100, growth_outlook(data)
+    if outlook is not None and growth - outlook >= .05 and growth > 1.5 * outlook:
+        flags.append(f"DCF check · year-1 growth of {growth:.1%} is well above the {outlook:z.1%} growth outlook")
+    return flags
+
 
 def compute_blended_fair_value(data, dcf_fair_value=None, is_cashflow_outlier=False):
     """Normalize 2:2:1 units over usable methods, excluding flagged cash flows."""
@@ -733,12 +817,16 @@ def compute_blended_fair_value(data, dcf_fair_value=None, is_cashflow_outlier=Fa
             value, units = None, 0
         parts.append(dict(name=name, value=value, weight=units, note=note))
     active = [p for p in parts if p["weight"]]
-    total = sum(p["weight"] for p in active)
-    # Decimal arithmetic keeps exact badge boundaries stable across missing methods.
-    fair = (number(sum(Decimal(str(p["value"])) * p["weight"] for p in active) / total)
-            if active else None)
-    for p in active:
-        p["weight"] /= total
+    fair, weight_notes = None, []
+    if active:
+        capex = capex_intensity(data)
+        weights, found = damp_weights({p["name"]: p["value"] for p in active}, {p["name"]: p["weight"] for p in active},
+                                      price, ("DCF",) if capex and capex["heavy"] else ())
+        weight_notes = [weight_note(weights, *item) for item in found]
+        # Exact fractions keep badge boundaries stable across missing methods.
+        fair = number(sum(Fraction(str(p["value"])) * weights[p["name"]] for p in active))
+        for p in active:
+            p["weight"] = float(weights[p["name"]])
     agreement = "Only one estimate available" if active else "No estimates available"
     if len(active) >= 2:
         low, *_, high = sorted(active, key=lambda p: p["value"])
@@ -756,6 +844,6 @@ def compute_blended_fair_value(data, dcf_fair_value=None, is_cashflow_outlier=Fa
         direction = "below" if fair < consensus else "above"
         divergence = (f"Fair value is {abs(fair - consensus) / consensus:z.1%} {direction} "
                       f"12-month analyst consensus, mainly due to {cause}.")
-    return dict(peer_exclusions=exclusions, divergence_note=divergence, reduced_comps=bool(reduce_comps),
+    return dict(peer_exclusions=exclusions, divergence_note=divergence, weight_notes=weight_notes, reduced_comps=bool(reduce_comps),
                 is_cashflow_outlier=outlier, blended_fair_value=fair, components=parts, agreement_level=agreement,
                 current_price=price, upside_pct=fair_value_upside(price, fair))
