@@ -813,7 +813,7 @@ def check_sales_card(data):
     if result["mode"] == "profit":
         amounts = [s["amount"] for s in result["segments"]]
         assert all(v > 0 for v in amounts) and math.isclose(sum(amounts), 1, abs_tol=.001)
-        assert result["profit_kept"] == margin and "#34D399" in html
+        assert result["profit_kept"] == margin and "#34D399" not in html
     else:
         assert result["loss_per_dollar"] == -margin and result["spent_per_dollar"] == 1 - margin
         if margin < 0:
@@ -1558,11 +1558,9 @@ def check_sections(data):
             app.session_state["research_section"] = section  # Opening a ticker always starts on Overview.
             app.run()
             opening = {"Overview": "Verdict and valuation", "Financials": "Revenue and profit",
-                       "Valuation & Peers": "Peer snapshot", "Filings & Earnings": "Latest earnings"}.get(section)
-            if opening:  # These open with the company name instead of a section heading.
-                assert any(opening in str(block.proto) for block in app.get("html")), section
-            else:
-                assert any(f"**{section}**" in note.value for note in app.markdown), section
+                       "Valuation & Peers": "Peer snapshot", "Filings & Earnings": "Latest earnings", "Sales & Ratios": "Core ratios"}[section]
+            # Each tab opens with the company name instead of a section heading.
+            assert any(opening in str(block.proto) for block in [*app.get("html"), *app.markdown]), section
         assert not app.exception, (data["ticker"], section, app.exception)
         assert any("Quote data temporarily unavailable" in note.value for note in app.info), section
 

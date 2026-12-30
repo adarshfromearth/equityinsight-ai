@@ -213,13 +213,10 @@ class LayoutTests(unittest.TestCase):
                 if choice:
                     app.session_state["ownership_reports"] = choice
                 app.run()
-                # These open with the company name instead of a section heading.
+                # Each tab opens with the company name instead of a section heading.
                 opening = {"Financials": "Revenue and profit", "Valuation & Peers": "Peer snapshot",
-                           "Filings & Earnings": "Latest earnings"}.get(section)
-                if opening:
-                    self.assertIn(opening, "".join(str(block.proto) for block in app.get("html")))
-                else:
-                    self.assertTrue(any(f"**{section}**" in note.value for note in app.markdown))
+                           "Filings & Earnings": "Latest earnings", "Sales & Ratios": "Where every $1.00 of sales goes"}[section]
+                self.assertIn(opening, "".join(str(block.proto) for block in app.get("html")))
             ui.cached_business_signals.clear()
         self.assertFalse(app.exception, app.exception)
         return app
@@ -244,7 +241,7 @@ class LayoutTests(unittest.TestCase):
         # One period control drives the chart and the statements, which stay closed until asked for.
         labels = [box.label for box in self.page("Financials").expander]
         self.assertEqual(labels, ["Financial statements", "Piotroski financial health checklist"])
-        app = self.page("Sales & Ratios", "Global / Foreign Funds (Quarterly FII)")
+        app = self.page("Sales & Ratios", "Funds · quarterly")
         self.assertIn("Blackrock Inc.", "".join(str(block.proto) for block in app.get("html")))
 
 

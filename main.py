@@ -114,7 +114,7 @@ STYLE = Template("""
 .stApp button:focus-visible {outline:2px solid var(--action)!important;outline-offset:2px}
 
 /* Cards */
-.thesis,.report-summary,.ownership-summary,.sales-card,
+.thesis,.report-summary,.ownership-summary,
 [data-testid="stMetric"],
 .stApp [data-testid="stExpander"] > details {
  background:var(--card);border:var(--hairline);border-radius:12px}
@@ -124,23 +124,25 @@ STYLE = Template("""
 .stApp :is([data-testid="stMetric"],.ei-card,.ratio-strip) {transition:border-color 180ms ease}
 .stApp :is([data-testid="stMetric"],.ei-card,.ratio-strip):hover {
  border-color:var(--line_strong)}
-.card-title {font-size:16px;line-height:24px;font-weight:600}
 .tag {display:inline-block;border-radius:4px;padding:0 8px;font-size:12px;line-height:20px;font-weight:500;
  white-space:nowrap;background:var(--card_hover)}
 
-.earnings-dates {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px 24px;font-size:14px;line-height:20px}
-.earnings-dates small {display:block;margin-bottom:4px;color:var(--muted)}
-.earnings-dates strong {font-size:20px;line-height:28px;font-weight:600}
+.figure-row {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px 24px;font-size:14px;line-height:20px}
+.figure {font-size:14px;line-height:20px}
+.figure p {margin:4px 0 0}
+.section-note {color:var(--muted);font-size:12px;line-height:16px}
+:is(.figure-row,.figure) small {display:block;color:var(--muted);font-size:12px;line-height:16px}
+:is(.figure-row,.figure) strong {display:block}
+.figure-row strong,.figure strong {font-size:20px;line-height:28px;font-weight:600}
 .earnings-summary {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;border-top:var(--hairline);padding-top:16px}
 .earnings-summary>small {grid-column:1/-1}
 .earnings-summary :is(p,ul) {margin:0}
 .earnings-summary ul {padding-left:16px}
 .earnings-summary li {margin:0}
 .earnings-summary li+li {margin-top:4px}
-.earnings-dates b {margin-left:4px}
 .earnings-summary>small,.earnings-summary>small a,.filing-links,.filing-links a {color:var(--muted)}
 .stApp :is(.earnings-summary,.brief-column,.risk-box) h4 {margin:0 0 4px;padding:0;font-size:14px;line-height:20px;font-weight:600}
-:is(.earnings-summary,.brief-card,.risk-box,.earnings-dates) small,.filing-links {font-size:12px;line-height:16px}
+:is(.earnings-summary,.brief-card,.risk-box) small,.filing-links {font-size:12px;line-height:16px}
 .filing-takeaway {margin-bottom:4px;font-size:14px;line-height:20px}
 .filing-links a {white-space:nowrap}
 .brief-card {padding:12px 0;font-size:14px;line-height:20px}
@@ -151,17 +153,15 @@ STYLE = Template("""
 .risk-box:first-child {padding-top:0}
 .risk-box small {display:block;margin-bottom:4px;color:var(--muted)}
 .risk-grid {display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:24px}
-@media(max-width:767px){.earnings-dates,.earnings-summary {grid-template-columns:minmax(0,1fr);gap:16px}
+@media(max-width:767px){.figure-row,.earnings-summary {grid-template-columns:minmax(0,1fr);gap:16px}
 .risk-grid {grid-auto-flow:row;gap:16px}
 .st-key-pillar_filing_changes [data-testid="stHorizontalBlock"] {gap:16px}}
 
 /* Sales and ratios */
-.sales-card {padding:20px}
-.sales-card>strong {font-size:16px}
-.sales-card p {margin:4px 0 16px;font-size:14px;line-height:20px}
-.sales-bar {display:flex;height:20px;border-radius:4px;overflow:hidden}
+.sales-card p {margin:4px 0 0;font-size:14px;line-height:20px}
+.sales-bar {margin-top:16px;display:flex;height:20px;border-radius:4px;overflow:hidden}
 .sales-bar span {box-sizing:border-box}
-.sales-bar span:not(:last-child) {border-right:2px solid var(--card)}
+.sales-bar span:not(:last-child) {border-right:2px solid var(--canvas)}
 .sales-bar:empty,.sales-key:empty {display:none}
 .sales-key {display:flex;flex-wrap:wrap;gap:8px 24px;margin-top:16px;color:var(--muted);font-size:14px}
 .sales-key i {display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:8px}
@@ -205,10 +205,20 @@ STYLE = Template("""
 a.peer-back {display:inline-block;background:var(--card);color:var(--text);border:var(--hairline);
  border-radius:8px;padding:4px 12px;font-size:14px;text-decoration:none}
 a.peer-back:is(:hover,:focus-visible) {border-color:var(--line_strong)}
-:is(.moves,.fii) {width:100%;min-width:640px;font-size:14px;line-height:20px}
+:is(.moves,.fii) {width:100%;border-collapse:separate;border-spacing:0;font-size:14px;line-height:20px}
 :is(.moves,.fii) :is(td,th) {padding:12px 8px;text-align:left;border:0;border-bottom:var(--hairline)}
-:is(.moves,.fii) th {color:var(--muted);font-size:12px;font-weight:500}
+:is(.moves,.fii) tr>:first-child {padding-left:0}
+:is(.moves,.fii) tr>:last-child {padding-right:0}
+:is(.moves,.fii) tbody tr:last-child td {border-bottom:0}
+:is(.moves,.fii) td {vertical-align:top}
+:is(.moves,.fii) th {color:var(--muted);font-size:12px;font-weight:400}
+:is(.moves,.fii) small {display:block;color:var(--muted);font-size:12px;line-height:16px}
+.filing-notices {font-size:14px;line-height:20px}
+.filing-notices a {color:var(--text)}
 :is(.moves,.fii) .num {text-align:right}
+:is(.moves,.fii) th {vertical-align:bottom;line-height:16px}
+:is(.moves,.fii) .num+:not(.num) {padding-left:16px}
+.st-key-pillar_ownership .ownership-summary {margin-bottom:8px}
 .moves td:first-child a {color:var(--text)}
 :is(.rival-wrap,.moves,.fii) tbody tr:hover>* {background:var(--card_hover)}
 
@@ -264,8 +274,6 @@ a.peer-back:is(:hover,:focus-visible) {border-color:var(--line_strong)}
  .st-key-telemetry [data-testid="stHorizontalBlock"] {grid-template-columns:repeat(2,minmax(0,1fr))}}
 @container (max-width: 275px) {
  .st-key-telemetry [data-testid="stHorizontalBlock"] {grid-template-columns:1fr}}
-.fund-kpi strong {display:block;font-size:24px;line-height:32px;margin:4px 0}
-.fund-kpi small {color:var(--muted)}
 
 /* Popovers behind each headline figure */
 .stApp [data-testid="stPopover"] button {background:transparent}
@@ -462,12 +470,12 @@ $tab_positions
 [class*="st-key-foreign_history_"] [data-testid="stFullScreenFrame"] {min-width:var(--history-width)}
 $history_widths
 
-/* Every tab but Sales & Ratios: one calm column. See UI_GUIDELINES.md.
+/* Every tab is one calm column. See UI_GUIDELINES.md.
    Pillars are flat sections split by a divider, and an expander is the only box around its content. */
 .stApp $calm {gap:24px}
 $calm > :is([class*="st-key-pillar_"],.stLayoutWrapper:has(> [class*="st-key-pillar_"])) {margin-top:8px}
 .stApp [class*="st-key-pillar_"] {border-top:var(--hairline);padding-top:24px}
-.stApp :is(.st-key-pillar_details,.st-key-pillar_context) {gap:8px}
+.stApp :is(.st-key-pillar_details,.st-key-pillar_context,.st-key-pillar_ownership) {gap:8px}
 .stApp .st-key-page_footer {margin-top:8px;border-top:var(--hairline);padding-top:16px;gap:4px}
 $calm :is([class*="st-key-pillar_"],[data-testid="stExpander"])
  :is(.ownership-summary,.report-summary,.thesis,.ei-card,.ratio-strip,[data-testid="stMetric"]) {
@@ -589,7 +597,7 @@ html,.stApp [data-testid="stMain"] {scroll-behavior:smooth}
  @supports (animation-timeline:view()) and (timeline-scope:--a) {
   [data-testid="stMainBlockContainer"] {timeline-scope:--section-exit}
   [class*="st-key-section_heading_"] {view-timeline:--section-exit block;view-timeline-inset:60px 0px}
-  /* The Overview has no section heading, so its bar condenses as the tabs scroll away. */
+  /* Tabs have no section heading, so the bar condenses as they scroll away. Fund pages have one. */
   [data-testid="stMainBlockContainer"]:not(:has([class*="st-key-section_heading_"])) .st-key-research_sections {
    view-timeline:--section-exit block;view-timeline-inset:36px 0px}
   .stElementContainer:has(> [data-testid="stHtml"] > .quote-bar) {
@@ -623,8 +631,7 @@ html,.stApp [data-testid="stMain"] {scroll-behavior:smooth}
 }
 </style>
 """).substitute(
-    THEME, calm=":is(.st-key-section_body_dashboard,.st-key-section_body_bar_chart,.st-key-section_body_balance,"
-         ".st-key-section_body_description)", history_widths="\n".join(f".st-key-foreign_history_{n} {{--history-width:{80 + n * 52}px}}" for n in range(1, 9)),
+    THEME, calm='[class*="st-key-section_body_"]', history_widths="\n".join(f".st-key-foreign_history_{n} {{--history-width:{80 + n * 52}px}}" for n in range(1, 9)),
     tab_positions="\n".join(
         f'.st-key-research_sections [role="radiogroup"]:has(> button:nth-of-type({n + 1}):is([kind="segmented_controlActive"],'
         f'[aria-checked="true"],[aria-pressed="true"]))::after {{--tab:{n}}}' for n in range(1, 5)),
@@ -1707,10 +1714,11 @@ def _currency_text(value):
 
 
 REVENUE_BAR = "#5F636B"
+# Costs run from dark to mid grey, so the profit stands out without a verdict color.
 SALES_COLORS = {
-    "Making the product": REVENUE_BAR, "Research & new products": "#7E838C",
-    "Running the business": "#A3A7AF", "Taxes, interest & other": "#C6C9CE",
-    "Operating costs & taxes": REVENUE_BAR, "Profit kept": THEME["emerald"],
+    "Making the product": "#44474E", "Research & new products": REVENUE_BAR,
+    "Running the business": "#777B84", "Taxes, interest & other": "#92969F",
+    "Operating costs & taxes": REVENUE_BAR, "Profit kept": THEME["text"],
 }
 
 
@@ -1745,18 +1753,18 @@ def sales_card(data):
             label = segment["label"]
             amount = f"${value / 100:.2f}" if value else "under $0.01"
             parts.append((label, segment["amount"], amount, SALES_COLORS[label]))
-        summary = f"Out of every $1.00 in sales, {name} keeps {parts[-1][2]} as profit."
+        summary = ""  # The key below already gives every share, profit included.
 
     bars, legend = [], []
     for label, fraction, amount, color in parts:
         bars.append(f'<span style="width:{fraction*100:z.8f}%;background:{color}"></span>')
-        text = color if label in ("Profit kept", "Loss") else "var(--text)"
+        text = color if label == "Loss" else "var(--text)"
         legend.append(f'<span><i style="background:{color}"></i>{escape(label)} · '
                       f'<b style="color:{text}">{amount}</b></span>')
     st.html(f"""
         <section class="sales-card">
-          <strong>Where Every $1.00 of Sales Goes</strong>
-          <p>{summary}</p>
+          <h3 class="pillar-title">Where every $1.00 of sales goes</h3>
+          {f"<p>{summary}</p>" if summary else ""}
           <div class="sales-bar" aria-hidden="true">{''.join(bars)}</div>
           <div class="sales-key">{''.join(legend)}</div>
         </section>""")
@@ -1793,7 +1801,7 @@ def ratio_tooltip(label, value):
                 "Cheap below 15x, pricey above 25x for similar growth.")
 
 
-def core_ratios(data, row):
+def core_ratios(data, row, *, section=False):
     ratios = core_ratio_values(data, row)
     cells = []
     for label, value in ratios:
@@ -1807,7 +1815,10 @@ def core_ratios(data, row):
         content = lines[0] + "".join(f"<small>{line}</small>" for line in lines[1:])
         cells.append(f'<div>{label} <span class="ratio-help" tabindex="0" aria-label="{tip}">?'
                      f'<span role="tooltip">{content}</span></span><b style="color:{color}">{display}</b></div>')
-    st.markdown("**Core ratios** · " + fiscal(row))
+    if section:
+        st.html(f'<h3 class="pillar-title">Core ratios</h3><small class="section-note">{escape(fiscal(row))}</small>')
+    else:
+        st.markdown("**Core ratios** · " + fiscal(row))
     st.html('<div class="ratio-strip">' + "".join(cells) + '</div>')
 
 
@@ -2003,11 +2014,13 @@ def financials(data):
 
 def sales_and_ratios(data, report, analyst, fii_summary):
     sales_card(data)
-    core_ratios(data, next(iter(data["financials"]), {}))
-    stakeholder_moves(data["ticker"], analyst, with_ownership(fii_summary, data))
-    holders = len(data["institutions"]) + len(data["funds"])
-    with st.expander(module_label("Institutional & Mutual Fund Holders", f"{holders} records" if holders else None)):
-        ownership(data, report)
+    with st.container(key="pillar_ratios", gap="small"):
+        core_ratios(data, next(iter(data["financials"]), {}), section=True)
+    with st.container(key="pillar_ownership", gap="small"):
+        stakeholder_moves(data["ticker"], analyst, with_ownership(fii_summary, data))
+        holders = len(data["institutions"]) + len(data["funds"])
+        with st.expander(module_label("Institutional and fund holders", f"{holders} records" if holders else None)):
+            ownership(data, report)
 
 
 def business_model(report):
@@ -2263,14 +2276,14 @@ def _peer_sections(data, report, analyst):
 
 
 def ownership(data, report):
-    st.write(report["street_divergence"])
-    st.markdown("**13F Institutional Buyers & Holders**")
+    st.markdown(_currency_text(report["street_divergence"]))
+    st.markdown("**Institutions (13F)**")
     institutions = data["institutions"]
     change = next((c for c in institutions if c.lower() in {"pctchange", "pct_change", "% change"}), None)
     if change:
         institutions = institutions.sort_values(change, ascending=False, key=lambda col: pd.to_numeric(col, errors="coerce"))
     table(institutions)
-    st.markdown("**Mutual Fund Holders**")
+    st.markdown("**Mutual funds**")
     table(data["funds"])
 
 
@@ -2352,10 +2365,10 @@ def earnings_metrics(dates, currency):
             ("Miss", "rose") if actual < estimate else ("In line", "muted"))
         outcome = f'<b style="color:{tone_color(tone)}">{label}</b>'
     st.html(f"""
-    <div class="earnings-dates">
+    <div class="figure-row">
       <div><small>Last reported</small><strong>{escape(dates.get("last", "Unavailable"))}</strong></div>
       <div><small>EPS · actual vs. estimate</small><strong>{escape(starter_price(actual, currency))} vs.
-      {escape(starter_price(estimate, currency))}</strong> {outcome}</div>
+      {escape(starter_price(estimate, currency))}</strong>{outcome}</div>
       <div><small>Next earnings · estimated</small><strong>{escape(dates.get("next", "Unavailable"))}</strong></div>
     </div>""")
 
@@ -2634,8 +2647,8 @@ def filing_trail(data, analyst):
             table(filings[["date", "form", "title", "url"]], link="View on SEC.gov")
 
 
-def move_pill(label, tone="muted"):
-    return f'<span class="tag" style="color:{tone_color(tone)}">{escape(label)}</span>'
+def tone_text(label, tone="muted"):
+    return f'<b style="color:{tone_color(tone)}">{escape(label)}</b>'
 
 
 def trade_table(rows):
@@ -2645,23 +2658,24 @@ def trade_table(rows):
         code = row["transactionCode"]
         action = {"P": ("Bought", "emerald"), "S": ("Sold", "rose")}.get(
             code, (insiders.ROUTINE.get(code, "Code " + code), "muted"))
-        tags = move_pill(*action)
+        tags, notes = tone_text(*action), []
         if row.get("count", 1) > 1:
-            tags += f' <small style="color:{THEME["muted"]}">({row["count"]} trades)</small>'
+            tags += f' ({row["count"]} trades)'
         extra = " ".join(f'<a href="{escape(url)}" target="_blank" rel="noopener noreferrer">[{i}]</a>'
                          for i, url in enumerate(row.get("filing_urls", [])[1:], 2))
         if row["is_scheduled_10b5_1"]:
-            tags += " " + move_pill("Scheduled (10b5-1)")
+            notes.append("Scheduled (10b5-1)")
         role = row["filer_role"].replace("Major Shareholder (>10%)", ">10% Owner")
         day = date.fromisoformat(row["trade_date"])
         age = (today - day).days
         relative = {0: "Today", 1: "Yesterday"}.get(age, f"{age} days ago")
         amount = fmt_currency(row["total_value_usd"], compact=True) if row["total_value_usd"] else "—"
         lines.append(f"""<tr><td><a target="_blank" rel="noopener noreferrer"
-            href="{escape(row['filing_url'])}">{escape(row['filer_name'])}</a> {extra} {move_pill(role)}</td>
-            <td>{tags}</td><td class="num"><b>{amount}</b></td><td>{relative} · {day:%b} {day.day}</td></tr>""")
+            href="{escape(row['filing_url'])}">{escape(row['filer_name'])}</a> {extra}<small>{escape(role)}</small></td>
+            <td>{tags}<small>{" · ".join(notes)}</small></td><td class="num">{amount}</td>
+            <td>{day:%b} {day.day}<small>{relative}</small></td></tr>""")
     st.html(f"""<div style="overflow-x:auto"><table class="moves">
-        <thead><tr><th>Who</th><th>Action</th><th class="num">Trade Value</th><th>Date</th></tr></thead>
+        <thead><tr><th>Who</th><th>Action</th><th class="num">Value</th><th>Date</th></tr></thead>
         <tbody>{''.join(lines)}</tbody></table></div>""")
 
 
@@ -2677,8 +2691,7 @@ def cached_insider_filings(symbol, today):
 
 
 def insider_panel(symbol, analyst, data):
-    st.subheader("Insider & Major Stakeholder Moves (Last 3 Months)")
-    st.caption("Recent open-market buys and sells by executives, directors, and >10% owners from official SEC filings.")
+    st.caption("Open-market buys and sells by executives, directors and >10% owners, from official SEC filings.")
     if data.get("error"):
         st.warning(data["error"])
         return
@@ -2687,11 +2700,9 @@ def insider_panel(symbol, analyst, data):
     net = data.get("net_insider_usd", data.get("net_activity_usd"))
     color = THEME["emerald" if net > 0 else "rose" if net < 0 else "text"]
     amount = "Unavailable" if data["unavailable"] else fmt_signed_currency(net)
-    st.html(f"""<div class="ownership-summary">
-        <small style="color:{THEME['muted']}">90-day net activity</small>
-        <div style="font-size:24px;line-height:32px;font-weight:600;color:{color}">{amount}</div>
-        {escape(data['plain_english_summary'])}</div>""")
-    routine = st.toggle("Show routine compensation & tax trades (grants, exercises, tax withholdings)", value=False)
+    st.html(f"""<div class="figure"><small>90-day net activity</small>
+        <strong style="color:{color}">{amount}</strong><p>{escape(data['plain_english_summary'])}</p></div>""")
+    routine = st.toggle("Show routine trades (grants, exercises, tax withholding)", value=False)
     rows = insiders.group_trades(data["trades"] if routine else insiders.open_market_trades(data["trades"]))
     if rows:
         if not analyst and len(rows) > 8 and not st.checkbox(f"Show all {len(rows)} rows", key=f"all_moves_{symbol}"):
@@ -2701,17 +2712,15 @@ def insider_panel(symbol, analyst, data):
     else:
         st.caption("No trades to display with these filters.")
     if data["notices"]:
-        with st.expander(f"Proposed sales and ownership notices ({len(data['notices'])})"):
-            st.caption("These filings are excluded from net activity. A proposed sale may never happen.")
-            st.html("".join(f'<div>{move_pill(n["label"])} <a target="_blank" rel="noopener noreferrer" '
-                            f'href="{escape(n["filing_url"])}">{escape(n["date"])} · SEC filing ↗</a></div>'
-                            for n in data["notices"]))
-    with st.expander("New to insider trades? How to read this"):
-        st.markdown("""
-- Executives often schedule sales under 10b5-1 plans to diversify or pay taxes. The tag applies to the filing as a whole.
-- A cash purchase (Code P) can signal stronger conviction because the insider spends their own money.
-- Net activity subtracts sales from purchases. Grants, tax withholding, exercises, gifts and proposed sales stay out.
-""")
+        st.markdown("**Proposed sales and ownership notices**")
+        st.html('<div class="filing-notices">' + "".join(
+            f'<div>{escape(n["label"])} · <a target="_blank" rel="noopener noreferrer" '
+            f'href="{escape(n["filing_url"])}">{escape(n["date"])}</a></div>' for n in data["notices"]) + "</div>")
+        st.caption("These filings are excluded from net activity. A proposed sale may never happen.")
+    st.markdown("**How to read this**")
+    st.caption("Executives often schedule sales under 10b5-1 plans to diversify or pay taxes. The label applies to the filing as a whole. "
+               "A cash purchase can signal stronger conviction because the insider spends their own money. "
+               "Net activity subtracts sales from purchases. Grants, tax withholding, exercises, gifts and proposed sales stay out.")
 
 
 def fii_move(delta):
@@ -2737,7 +2746,7 @@ def fund_split(data):
         return ""
     share = 100 * buyers / total
     return f"""
-        <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:16px 0 8px;font-size:14px;font-weight:500">
+        <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:12px 0 8px;font-weight:600">
           <span style="color:{THEME["emerald"]}">{buyers:,} Buyers ({round(share)}%)</span>
           <span style="color:{THEME["rose"]}">{sellers:,} Sellers ({100-round(share)}%)</span>
         </div>
@@ -2763,7 +2772,7 @@ def foreign_ownership_chart(history, color):
         hovertemplate=("<b>%{x}</b><br>Foreign ownership · %{y:.2f}%"
                        "<br>QoQ change · %{customdata[0]}<br>Active funds · %{customdata[1]}<extra></extra>")))
     fig.update_layout(
-        height=300, bargap=.38, font_family=CHART_FONT, margin=dict(l=56, r=24, t=42, b=48),
+        height=300, bargap=.38, font_family=CHART_FONT, margin=dict(l=40, r=4, t=24, b=32),
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         hoverlabel=dict(bgcolor=THEME["card_hover"], bordercolor=THEME["line_strong"], font_color=THEME["text"]),
         xaxis=dict(type="category", automargin=True, tickfont=dict(size=12, color=THEME["muted"])),
@@ -2777,21 +2786,20 @@ def holder_panel(summary):
     held = summary.get("held")
     saved = summary.get("saved_at")
     if held is not None:
-        st.html(f"""<div class="ownership-summary fund-kpi">
-            <small>Institutional ownership</small><strong>{escape(held_share(held))}</strong>
+        st.html(f"""<div class="figure"><small>Institutional ownership</small><strong>{escape(held_share(held))}</strong>
             <small>Of shares, held by institutions worldwide</small></div>""")
     for title, key in (("Top institutional holders", "institutions"), ("Top mutual funds and ETFs", "funds")):
         rows = summary.get(key) or []
         if not rows:
             continue
-        st.markdown(f"#### {title}")
+        st.markdown(f"**{title}**")
         lines = ""
         for row in rows:
             share = "&lt;0.01%" if row["pctHeld"] < .0001 else f"{row['pctHeld']:.2%}"
             lines += (f'<tr><td>{escape(fii.clean_institution_name(row["Holder"]))}</td>'
                       f'<td class="num">{share}</td></tr>')
         st.html(f"""<div style="overflow-x:auto"><table class="fii"><thead><tr><th>Holder</th>
-            <th class="num">Company Owned %</th></tr></thead><tbody>{lines}</tbody></table></div>""")
+            <th class="num">Company owned</th></tr></thead><tbody>{lines}</tbody></table></div>""")
     st.caption(("Yahoo Finance snapshot saved on " + saved[:10] if saved else "Source: Yahoo Finance")
                + " · All institutions, not only foreign ones · Funds can also be counted under their manager · "
                "Quarter-to-quarter buying and selling is not available here.")
@@ -2799,11 +2807,9 @@ def holder_panel(summary):
 
 def fii_panel(symbol, data):
     if data.get("ownership_summary"):
-        st.subheader("Institutional Ownership")
         holder_panel(data["ownership_summary"])
         return
-    st.subheader("Global & Foreign Institutional Activity")
-    st.caption("How major overseas funds, pension plans, and sovereign wealth funds are trading this stock.")
+    st.caption("How major overseas funds, pension plans and sovereign wealth funds are trading this stock.")
     if data.get("status") == "error":
         st.warning("Couldn’t retrieve this stock’s quarterly data. Please try again shortly.")
         return
@@ -2823,20 +2829,18 @@ def fii_panel(symbol, data):
 
     signal = data["sentiment_signal"]
     color = THEME["emerald" if "Buying" in signal else "rose" if "Selling" in signal else "text"]
-    st.html(f"""<div class="ownership-summary">
-        <div style="font-size:20px;line-height:28px;font-weight:600;color:{color}">{escape(signal)}</div>
-        {escape(data['plain_english_summary'])}{fund_split(data)}</div>""")
+    st.html(f"""<div class="figure"><strong style="color:{color}">{escape(signal)}</strong>
+        <p>{escape(data['plain_english_summary'])}</p>{fund_split(data)}</div>""")
     cards = [
-        ("Foreign Ownership", percent(data["fii_ownership_percent"]), "Of total company shares held abroad"),
-        ("Last Quarter's Move", fii_move(data.get("net_fii_flow_usd", data.get("qoq_net_value_change_usd"))), "Estimated value of net shares traded"),
-        ("Active Global Funds", f"{data['fii_count']:,} Funds", "Overseas institutions holding shares"),
+        ("Foreign ownership", percent(data["fii_ownership_percent"]), "Of all company shares"),
+        ("Last quarter's move", fii_move(data.get("net_fii_flow_usd", data.get("qoq_net_value_change_usd"))), "Estimated value of net shares traded"),
+        ("Active global funds", f"{data['fii_count']:,}", "Overseas institutions holding shares"),
     ]
-    for column, (title, value, caption) in zip(st.columns(3), cards):
-        column.html(f"""<div class="ownership-summary fund-kpi">
-            <small>{escape(title)}</small><strong>{escape(value)}</strong>
-            <small>{escape(caption)}</small></div>""")
-    st.caption("Net flow estimates the value of shares added or sold. The signal compares how many managers increased or reduced their holdings.")
-    st.markdown("#### Quarterly Foreign Ownership (%)")
+    st.html('<div class="figure-row">' + "".join(
+        f"<div><small>{escape(title)}</small><strong>{escape(value)}</strong><small>{escape(caption)}</small></div>"
+        for title, value, caption in cards) + "</div>")
+    st.caption("The signal compares how many managers increased or reduced their holdings.")
+    st.markdown("**Foreign ownership by quarter**")
     if data["fii_ownership_percent"] is None:
         st.caption("Shares outstanding are unavailable for this stock.")
     else:
@@ -2845,25 +2849,22 @@ def fii_panel(symbol, data):
         with st.container(key=f"foreign_history_{len(history)}"):
             st.plotly_chart(fig, theme=None, config={"displayModeBar": False})
         st.caption("Estimates use today’s shares outstanding for all quarters. Changes are in percentage points (pp).")
-    st.markdown("#### Top Foreign Holders")
+    st.markdown("**Top foreign holders**")
     rows = data["top_holders"]
     if len(rows) > 5 and not st.toggle("Show all foreign funds", key=f"fii_all_{symbol}"):
         rows = rows[:5]
     lines = []
     for row in rows:
-        lines.append(f"""<tr><td>{escape(fii.clean_institution_name(row['name']))} {move_pill(row['country_name'])}</td>
+        lines.append(f"""<tr><td>{escape(fii.clean_institution_name(row['name']))}<small>{escape(row['country_name'])}</small></td>
             <td class="num">{fmt_currency(row['market_value_usd'], compact=True)}</td>
-            <td class="num">{percent(row['ownership_percent'])}</td><td>{move_pill(*fii.holder_action(row))}</td></tr>""")
+            <td class="num">{percent(row['ownership_percent'])}</td><td>{tone_text(*fii.holder_action(row))}</td></tr>""")
     st.html(f"""<div style="overflow-x:auto">
         <table class="fii"><thead><tr><th>Institution</th>
-        <th class="num">Stake Value</th><th class="num">Company Owned %</th><th>Last Quarter's Action</th></tr></thead>
+        <th class="num">Stake</th><th class="num">Company owned</th><th>Last quarter</th></tr></thead>
         <tbody>{''.join(lines)}</tbody></table></div>""")
-    with st.expander("New to FII data? What this means"):
-        st.markdown("""
-- FIIs are overseas investment managers, including pension and sovereign wealth funds.
-- Changes in their stakes can show shifts in demand. Manager location only estimates foreign ownership.
-- SEC Form 13F shows quarterly positions for managers with $100M+ in covered securities. Reports arrive with a delay.
-""")
+    st.markdown("**How to read this**")
+    st.caption("Changes in overseas managers' stakes can show shifts in demand. Manager location only estimates foreign ownership. "
+               "SEC Form 13F shows quarterly positions for managers with \\$100M+ in covered securities, and reports arrive with a delay.")
 
 
 def stakeholder_moves(symbol, analyst, fii_summary):
@@ -2871,7 +2872,7 @@ def stakeholder_moves(symbol, analyst, fii_summary):
         insider = cached_insider_filings(symbol, date.today())
     smart_money_card(insider, fii_summary)
     with st.expander("Insider trades and fund activity"):
-        choices = ["Insiders & Founders (Last 90 Days)", "Global / Foreign Funds (Quarterly FII)"]
+        choices = ["Insiders · last 90 days", "Funds · quarterly"]
         selected = st.pills("Ownership reports", choices, key="ownership_reports", default=choices[0], label_visibility="collapsed")
         if selected == choices[1]:
             fii_panel(symbol, fii_summary)
@@ -2994,11 +2995,11 @@ def main():
     symbol = st.session_state["active_ticker"]
     st.session_state.setdefault("research_section", "Overview")
     sections = {
-        "Overview": ("dashboard", "The verdict, business quality, risks and opportunities, and smart money at a glance."),
-        "Financials": ("bar_chart", "Revenue, profit, cash flows, financial statements, and health checklist."),
-        "Valuation & Peers": ("balance", "Test valuation assumptions and compare the company with its peers."),
-        "Filings & Earnings": ("description", "Earnings calls, changes in annual risks and recent filings."),
-        "Sales & Ratios": ("donut_large", "Sales mix, core ratios, insider trades and institutional ownership."),
+        "Overview": "dashboard",
+        "Financials": "bar_chart",
+        "Valuation & Peers": "balance",
+        "Filings & Earnings": "description",
+        "Sales & Ratios": "donut_large",
     }
     if st.session_state.get(f"fund_{symbol}"):
         # Funds have a single page, so section tabs would only repeat it.
@@ -3012,14 +3013,11 @@ def main():
         options = {k: v for k, v in {"size": "large", "required": True}.items() if k in supported}
         section = st.segmented_control(
             "Research sections", list(sections), key="research_section", on_change=keep_section_selected,
-            format_func=lambda name: f":material/{sections[name][0]}: {name}",
+            format_func=lambda name: f":material/{sections[name]}: {name}",
             width="stretch", label_visibility="collapsed", **options,
         )
         st.session_state["last_section"] = section
-        icon, subtitle = sections[section]
-        if section == "Sales & Ratios":  # The other tabs open with the company name.
-            with st.container(key=f"section_heading_{icon}"):
-                st.markdown(f"**{section}** {subtitle}")
+        icon = sections[section]
     # Clear the prior section before a slow provider can leave stale cards under the new title.
     body = st.empty()
     with body.container(key=f"section_body_{icon}", gap="small"):
