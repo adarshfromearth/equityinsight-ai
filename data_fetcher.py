@@ -1418,6 +1418,17 @@ def yahoo_snapshot(symbol):
     for key, attr in (("institutions", "institutional_holders"), ("funds", "mutualfund_holders"),
                       ("insiders", "insider_transactions"), ("ratings", "upgrades_downgrades")):
         ownership[key] = frame(safe(attr.replace("_", " "), lambda attr=attr: getattr(ticker, attr), None, issues))
+    major = safe("Major holders", lambda: ticker.major_holders, None, [])
+    summary = compact_ownership(major, ownership["institutions"], ownership["funds"])
+    saved = snapshot_entry(symbol).get("ownership") or {}
+    for kind in ("institutions", "funds"):
+        if ownership[kind].empty and saved.get(kind):
+            ownership[kind] = pd.DataFrame(saved[kind])
+            summary[kind] = saved[kind]
+            summary["saved_at"] = saved.get("saved_at")
+    if "held" not in summary and "held" in saved:
+        summary.update(held=saved["held"], saved_at=saved.get("saved_at"))
+    ownership["ownership_summary"] = summary
     if pence:
         for column in ("currentPriceTarget", "priorPriceTarget"):
             if column in ownership["ratings"]:
@@ -1556,7 +1567,7 @@ def get_stock_data(ticker_symbol, custom_peers="", wacc=.10, terminal_growth=.03
 
     prices["history"] = nullable(prices["history"])
     peers = nullable(peers)
-    ownership = {key: nullable(table) for key, table in ownership.items()}
+    ownership = {key: nullable(table) if isinstance(table, pd.DataFrame) else table for key, table in ownership.items()}
     return normalize_stock_payload({
         "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         "ticker": symbol, "quoteType": info.get("quoteType"), "name": info.get("longName") or info.get("shortName") or symbol,
@@ -1617,3 +1628,22 @@ def get_stock_data(ticker_symbol, custom_peers="", wacc=.10, terminal_growth=.03
         "analyst_targets": targets,
         **ownership, "issues": sorted(set(issues)),
     })
+
+
+def compact_ownership(major, institutions, funds):
+    """Keep Yahoo fractions as fractions. Funds may overlap with their managers."""
+    result = {}
+    if isinstance(major, pd.DataFrame) and "Value" in major:
+        held = number(major["Value"].get("institutionsPercentHeld"))
+        if held is not None and held >= 0:
+            result["held"] = held
+    for key, table in (("institutions", institutions), ("funds", funds)):
+        rows = []
+        for row in frame(table).to_dict("records"):
+            name = row.get("Holder")
+            stake = number(row.get("pctHeld", row.get("% Out")))
+            if isinstance(name, str) and name.strip() and stake is not None and stake >= 0:
+                rows.append({"Holder": name.strip(), "pctHeld": stake})
+        if rows:
+            result[key] = sorted(rows, key=lambda r: -r["pctHeld"])[:5]
+    return result

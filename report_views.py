@@ -16,7 +16,7 @@ from display_text import signed_percent, reit_note
 from data_fetcher import fund_label, FUND_NOTICE
 from scorecard import fair_value_rule, price_returns, factor_columns, LABELS, NOTE, scorecard
 from analyzer import (blend_lines, classify_valuation, peer_is_winner, report_text, starter_price, format_peer_ratio, sales_margin, fiscal,
-                      fmt_signed_currency, number)
+                      fmt_signed_currency, number, held_share)
 from dcf_model import fmt_currency, trend_amounts, peer_values
 from fii_tracker import clean_institution_name, holder_action
 
@@ -541,13 +541,19 @@ def pdf(b):
 
     def smart_money(y):
         y = heading(y, "Smart money snapshot")
-        y = facts(y, [("90-day insider activity", fmt_signed_currency(b["net"])),
-                      (f"{b['quarter']} foreign funds", b["signal"]),
+        held = b["ownership"].get("held")
+        funds = ((f"{b['quarter']} foreign funds", b["signal"]) if held is None else
+                 ("Institutional ownership", held_share(held) + " of shares"))
+        y = facts(y, [("90-day insider activity", fmt_signed_currency(b["net"])), funds,
                       ("Net flow", fmt_signed_currency(b["flow"]))])
         notes = list(b["warnings"])
         if b["holders"]:
             top = b["holders"][0]
             notes.insert(0, f'Largest foreign stake · {clean_institution_name(top.get("name"))} · {holder_action(top)[0]}')
+        elif top := (b["ownership"].get("institutions") or b["ownership"].get("funds")):
+            saved = b["ownership"].get("saved_at")
+            notes.insert(0, f'Largest reported holder · {clean_institution_name(top[0]["Holder"])} · {top[0]["pctHeld"]:.2%}'
+                            + (f" · Yahoo snapshot {saved[:10]}" if saved else ""))
         return text(LEFT, y+6, WIDTH, 24, "   ".join(notes), 9) if notes else y
 
     def filings(y):

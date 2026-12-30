@@ -18,13 +18,13 @@ Open the local URL printed by Streamlit. Search by company name or symbol in Sec
 
 Set `SEC_USER_AGENT` to an application name and monitored contact email in `.streamlit/secrets.toml` or the environment. Streamlit secrets take priority.
 
-`GEMINI_API_KEY` is optional and goes in the same place. It enables AI news summaries, thesis polishing and filing explanations; without it, the app still runs.
+`GEMINI_API_KEY` is optional and goes in the same place. It enables AI news summaries, thesis polishing, filing explanations and the choice of news points in the risks and opportunities matrix, where Gemini may only quote its sources; without it, the app still runs.
 
 `FINNHUB_API_KEY` is optional and goes in the same place. When Yahoo refuses a quote and no fresh snapshot covers the ticker, the app uses Finnhub for the price, company details, ratios and an industry peer list. Without it, the app shows saved company details and puts fair value on hold.
 
-`data/yahoo_snapshot.json` holds full Yahoo quotes, analyst targets and peers for about 45 core tickers and their peers. The app uses an entry for up to 7 days when live Yahoo data fails. The `Refresh Yahoo snapshot` GitHub Action renews it on weekdays at 22:00 UTC. To renew it by hand, run `python build_yahoo_snapshot.py`, or add tickers to renew only those.
+`data/yahoo_snapshot.json` holds full Yahoo quotes, analyst targets and peers for about 45 core tickers and their peers, plus the top holders of each core ticker. The app uses an entry for up to 7 days when live Yahoo data fails. The `Refresh Yahoo snapshot` GitHub Action renews it on weekdays at 22:00 UTC. To renew it by hand, run `python build_yahoo_snapshot.py`, or add tickers to renew only those.
 
-`fii_data.db` is excluded from the repository, so a fresh clone shows no institutional ownership data until you build it locally with `python fii_tracker.py --quarters 4` (this needs `SEC_USER_AGENT`).
+`fii_data.db` is excluded from the repository, so a fresh clone and the hosted app show Yahoo Finance's top holders and institutional share instead. For the quarterly 13F comparison of foreign funds, build the database locally with `python fii_tracker.py --quarters 4` (this needs `SEC_USER_AGENT`).
 
 The earnings panel requests the latest 8-K Item 2.02 exhibit only on submission and caches it for six hours. A pasted or uploaded transcript replaces the exhibit. With `GEMINI_API_KEY` configured, up to 25,000 characters of the selected source go to Gemini. Otherwise the app selects excerpts locally. Market data is cached for one hour. PDF extraction runs in the Streamlit process, with a 20 MB and 350-page limit. Scanned pages require OCR before upload. For confidential files, use a local instance you control.
 

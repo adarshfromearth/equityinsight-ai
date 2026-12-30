@@ -39,6 +39,7 @@ from analyzer import build_dollar_of_sales_breakdown, starter_price, kpi_statuse
 from analyzer import rival_scorecard, peer_is_winner, peer_snapshot, MULTIPLES, format_peer_ratio
 from analyzer import THIN_FALLBACK, statement_periods, quarter_label, SAFETY_LABEL, SAFETY_MATH, SAFETY_HELP, safety_price
 from analyzer import build_top_drivers, recent_activity, disclosures, build_swot_analysis
+from analyzer import business_quality, business_signals, held_share, thesis_stance, with_ownership
 from data_fetcher import statement_fcf, verify_yahoo_symbol
 from analyzer import generate_hybrid_report, research_pdf
 from dcf_model import forward_fcf, growth_ceiling, wacc_floor, default_dcf_rates, fmt_currency, solve_implied_growth_rate, build_dcf_sensitivity_grid, run_forward_dcf
@@ -327,6 +328,8 @@ ul.kpi-tests li {font-size:14px;line-height:20px}
 .ei-card .ei-quote strong {display:block;font-size:24px;line-height:32px;color:var(--tone,var(--text))}
 .ei-card .ei-quote>div:first-child strong {font-size:28px}
 .ei-card .ei-range {margin:4px 0 0}
+.ei-card .ei-why {margin:0;padding:12px 20px;border-top:var(--hairline);font-size:16px;line-height:24px}
+.pillar-title {display:block;font-size:20px;line-height:28px;font-weight:600;margin:4px 0}
 .ei-card .ei-range span {font-weight:500}
 .ei-card details {padding:12px 20px;border-top:var(--hairline);color:var(--muted);font-size:12px;line-height:16px;overflow:auto}
 .ei-card summary {cursor:pointer}
@@ -1136,9 +1139,7 @@ def executive_thesis(data, swot=None):
     status = st.empty()
     result = cache.get(key)
     polished = result is not None and result["source"] == "ai"
-    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
-        action = st.empty()
-        exports = st.popover("Export Report")
+    action = st.empty()
     if not polished and action.button("Sharpen Thesis with AI", icon=":material/auto_awesome:", key=f"sharpen_thesis_{ticker}_{stance}",
                                       type="secondary", width="content"):
         with st.spinner("Sharpening thesis..."):
@@ -1164,7 +1165,65 @@ def executive_thesis(data, swot=None):
             {badge}Model-based research view derived from app metrics · Not personalized investment advice
           </div>
         </div>""")
-    return exports
+
+
+def verdict_card(data):
+    """Pillar 1: the stance, what the shares are worth, the gap and why."""
+    from risk_diff import _sentences
+
+    view, card = thesis_stance(data), scorecard(data)
+    quote, upside = card["quote"], view["upside"]
+    gap = THEME["muted"] if upside is None else classify_valuation(upside)["color"]
+    stance = {"BUY": THEME["emerald"], "SELL": THEME["rose"]}.get(view["stance"], THEME["text"])
+    fair = quote["Estimated Fair Value"]
+    cells = [
+        ("Stance", view["stance"], stance, f'<small class="ei-range">{escape(view["conviction_label"])}</small>'),
+        ("Estimated fair value", fair, THEME["muted" if fair == "N/A" else "gold"], ""),
+        ("Upside" if upside is None or upside >= 0 else "Downside", quote["Fair Value Upside"], gap,
+         f'<small class="ei-range">{escape(quote["Verdict"])}</small>'),
+        ("Current share price", quote["Current Share Price"], THEME["text"], share_price_context(data)),
+    ]
+    grid = "".join(f'<div><small>{label}</small><strong style="--tone:{tone}">{escape(value)}</strong>{note}</div>'
+                   for label, value, tone, note in cells)
+    why = _sentences(build_executive_thesis(data, {})["thesis_text"])[0]
+    return f"""
+    <section class="ei-card" aria-label="Verdict and valuation">
+      <div class="ei-head"><strong role="heading" aria-level="3">Verdict &amp; valuation</strong></div>
+      <div class="ei-grid ei-quote">{grid}</div>{value_rule_html(data)}
+      <p class="ei-why">{escape(why)}</p>
+    </section>"""
+
+
+def quality_card(data):
+    """Pillar 2: the takeaway above the compact ratio strip."""
+    headline, sentence = business_quality(data)
+    tone = THEME[{"Strong": "emerald", "Weak": "rose"}.get(headline.split()[0], "text")]
+    st.html(f"""<section class="ownership-summary">
+        <small style="color:{THEME['muted']}">Business quality</small>
+        <strong class="pillar-title" style="color:{tone}">{escape(headline)}</strong>
+        {escape(sentence)}</section>""")
+    core_ratios(data, next(iter(data["financials"]), {}))
+
+
+def smart_money_card(insider, funds):
+    """Pillar 4: the insider and institutional signal in one sentence."""
+    verdict = build_smart_money_verdict(insider, funds)
+    accent = THEME[verdict["tone"]] if verdict["tone"] in ("emerald", "rose") else THEME["text"]
+    st.html(f"""<section class="ownership-summary">
+        <small style="color:{THEME['muted']}">Smart money verdict</small>
+        <strong class="pillar-title" style="color:{accent}">{escape(verdict["headline"])}</strong>
+        {escape(verdict["sentence"])}</section>""")
+
+
+@st.cache_data(ttl=3600, max_entries=128, show_spinner=False)
+def cached_business_signals(symbol, name, news, peers, filing_excerpts):
+    """Read the sources and ask Gemini once an hour, not on every click. Failures are remembered too."""
+    try:
+        release = earnings.fetch_earnings_release(symbol)["text"]
+    except Exception:
+        release = ""  # Foreign filers have none, and SEC outages must not empty the matrix.
+    return business_signals(dict(ticker=symbol, name=name, news=news, peers=peers, earnings_release=release,
+                                 filing_excerpts=filing_excerpts))
 
 
 def quote_bar(data, details=(), *, repeats=False, slot=st):
@@ -1278,35 +1337,59 @@ def scorecard_html(data):
 
 
 def executive(data, report, analyst, fii_summary=None):
+    """Four pillars that answer "should I care, and why?", then the working behind them in closed sections."""
     data = prepare_snapshot(data)
     valuation, metrics = data["headline"], data["canonical_metrics"]
     price, _, fair, _, _, _, note = _entry_targets(data, valuation)
     valid = price and price > 0 and fair and fair > 0
     label = header_archetype(report.get("archetype"), data.get("sector"))
-    quote_bar(data, (data.get("sector"), label), repeats=True)
-    scan = st.session_state.get(f"annual_scan_{data['ticker']}")
-    peers = rival_scorecard(data)
-    st.html(scorecard_html(data))
-    valuation_popovers(valuation, data.get("currency"), metrics["stance_label"])
-    if (capex := capex_intensity(data)) and capex["heavy"]:
-        st.caption(f"Heavy CapEx: {capex['share']:.0%} of operating cash flow goes to investment. "
-                   "See Valuation & Peers.")
-    research_status(data, scan or {}, peers)
     ticker = data["ticker"]
-    context = dict(peer_summary=peers, risk_diff_result=scan,
-                   insider_summary=cached_insider_filings(ticker, date.today()),
-                   fii_summary=fii_summary if fii_summary is not None else cached_fii(ticker, data.get("shares_outstanding")),
-                   risk_themes=cached_risk_themes(ticker))
-    swot = build_swot_analysis(data, **context)
-    with executive_thesis(data, swot):
-        report_date = datetime.now(ZoneInfo("America/New_York")).date()
-        st.download_button(
-            "Export PDF Report", key="pack_pdf", type="secondary", icon=":material/download:",
-            help="Downloads a formatted executive PDF briefing with risks, consensus, and valuation.",
-            data=dossier(data, report_date=report_date, **context),
-            file_name=f"{ticker}_EquityInsight_AI_Report_{report_date.isoformat()}.pdf",
-            mime="application/pdf", width="content", on_click="ignore",
-        )
+    quote_bar(data, (data.get("sector"), label), repeats=True)
+
+    st.html(verdict_card(data))
+    toolbar = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center")
+    quality_card(data)
+    matrix = st.container(gap="small")
+    with matrix, st.spinner("Reading recent news and filings…"):
+        scan, peers = st.session_state.get(f"annual_scan_{ticker}"), rival_scorecard(data)
+        funds = fii_summary if fii_summary is not None else cached_fii(ticker, data.get("shares_outstanding"))
+        insider = cached_insider_filings(ticker, date.today())
+        rivals = [{key: row.get(key) for key in ("Ticker", "Company")} for row in data["peers"].to_dict("records")]
+        # The PDF reads the same points from the snapshot.
+        data["business_signals"] = cached_business_signals(ticker, data.get("name"), data.get("news") or [], rivals,
+                                                           data.get("filing_excerpts") or {})
+        context = dict(peer_summary=peers, risk_diff_result=scan, insider_summary=insider, fii_summary=funds,
+                       risk_themes=cached_risk_themes(ticker))
+        swot = build_swot_analysis(data, **context)
+    with matrix:
+        case_cards(swot)
+        signal_note(data["business_signals"])
+    smart_money_card(insider, with_ownership(funds, data))
+
+    with toolbar:
+        research_status(data, scan or {}, peers)
+        with st.popover("Export Report"):
+            report_date = datetime.now(ZoneInfo("America/New_York")).date()
+            st.download_button(
+                "Export PDF Report", key="pack_pdf", type="secondary", icon=":material/download:",
+                help="Downloads a formatted executive PDF briefing with risks, consensus, and valuation.",
+                data=dossier(data, report_date=report_date, **context),
+                file_name=f"{ticker}_EquityInsight_AI_Report_{report_date.isoformat()}.pdf",
+                mime="application/pdf", width="content", on_click="ignore",
+            )
+
+    st.html('<div class="module-heading">Details behind the verdict</div>')
+    with st.expander("Executive thesis"):
+        executive_thesis(data, swot)
+    with st.expander(module_label("Scorecard and fair value workings", f"Composite {scorecard(data)['composite']}")):
+        st.html(scorecard_html(data))
+        valuation_popovers(valuation, data.get("currency"), metrics["stance_label"])
+        if (capex := capex_intensity(data)) and capex["heavy"]:
+            st.caption(f"Heavy CapEx: {capex['share']:.0%} of operating cash flow goes to investment. "
+                       "See Valuation & Peers.")
+    with st.expander("Financial health and cash flow"):
+        health_cards(data, report, analyst)
+
     summary = business_overview(data.get("business_summary") or data.get("business_profile"))
     if len(summary) > 360:
         summary = summary[:359].rsplit(" ", 1)[0].rstrip(",.") + "…"
@@ -1316,7 +1399,19 @@ def executive(data, report, analyst, fii_summary=None):
     details = f'<section class="thesis">{escape(summary or "Business overview unavailable.")}<br><small>{strip}</small>'
     if not valid:
         details += f"<br><small>{escape(note)}</small>"
-    details += "</section>"
+    return details + "</section>"
+
+
+def signal_note(signals):
+    """Say where the qualitative points come from and which words are ours."""
+    if signals["points"]:
+        badge = ai_badge(signals["source"], "Selected by Gemini")
+        st.html(f'<small style="color:{THEME["muted"]}">{badge}Points ending in “Watch…” quote recent headlines, the latest '
+                'earnings release or scanned filings. The “Watch” notes are ours.</small>')
+
+
+def health_cards(data, report, analyst):
+    valuation, metrics = data["headline"], data["canonical_metrics"]
     f = dict(data["forensics"], accrual_flag=metrics["cash_flow_strength"])
     health_tone, cash_tone, zone_tone = quality_tones(f)
     if analyst:
@@ -1345,9 +1440,6 @@ def executive(data, report, analyst, fii_summary=None):
     b.metric("Cash Flow Strength", cash_label(strength),
              delta=cash_tag, delta_color="off")
     kpi_popovers((a, b), f, metrics, valuation, strength, data.get("currency"))
-    case_cards(swot)
-    return details
-
 
 
 def dcf_money(value, currency, abbreviated=False):
@@ -1830,7 +1922,7 @@ def business_modules(data, report, details, analyst):
     average = f'Avg {starter_price(target, data.get("currency"))}' if target and target > 0 else None
     score = number(data["forensics"].get("piotroski_score"))
     health = f"Piotroski {score:g}/{data['forensics']['piotroski_assessed']}" if score is not None else None
-    st.html('<div class="module-heading">Explore deeper · Optional modules</div>')
+    st.html('<div class="module-heading">Company background and analyst targets</div>')
     with st.container(key="module_grid"):
         left, right = st.columns(2, gap="medium")
         with left:
@@ -1845,11 +1937,11 @@ def business_modules(data, report, details, analyst):
 
 def financials(data):
     financial_history(data, "chart")
-    st.markdown("**Financial Statements**")
-    financial_history(data, "table")
-    st.markdown("**Piotroski Financial Health Checklist**")
-    piotroski_card(data["forensics"], data.get("financial_currency") or data.get("currency"),
-                   data.get("financials") or [])
+    with st.expander("Financial statements"):
+        financial_history(data, "table")
+    with st.expander("Piotroski financial health checklist"):
+        piotroski_card(data["forensics"], data.get("financial_currency") or data.get("currency"),
+                       data.get("financials") or [])
     if data["issues"]:
         st.caption(_currency_text("Data coverage · " + " · ".join(data["issues"])))
 
@@ -1857,7 +1949,7 @@ def financials(data):
 def sales_and_ratios(data, report, analyst, fii_summary):
     sales_card(data)
     core_ratios(data, next(iter(data["financials"]), {}))
-    stakeholder_moves(data["ticker"], analyst, fii_summary)
+    stakeholder_moves(data["ticker"], analyst, with_ownership(fii_summary, data))
     holders = len(data["institutions"]) + len(data["funds"])
     with st.expander(module_label("Institutional & Mutual Fund Holders", f"{holders} records" if holders else None)):
         ownership(data, report)
@@ -2073,14 +2165,15 @@ def peer_comparison(data, report, analyst):
             st.caption(data["peer_note"] + ("" if custom else " Edit peers below."))
         customize_peers(data["ticker"], [] if custom else [r["Ticker"] for r in rows[1:]])
         st.write(peer_snapshot(rows, columns))
-        st.html(rival_table(rows, columns, winners))
-        st.caption("Select a ticker to open its brief · Green marks the best values · "
-                   "Growth is the latest quarter vs. a year earlier · P/E is trailing")
-        if note := peer_screen_note(data, rows, columns, analyst):
-            st.caption(note)
-        if note := reit_note(data):
-            st.caption(note)
-    with st.expander("Peer scorecard", expanded=analyst):
+        with st.expander("Peer comparison table"):
+            st.html(rival_table(rows, columns, winners))
+            st.caption("Select a ticker to open its brief · Green marks the best values · "
+                       "Growth is the latest quarter vs. a year earlier · P/E is trailing")
+            if note := peer_screen_note(data, rows, columns, analyst):
+                st.caption(note)
+            if note := reit_note(data):
+                st.caption(note)
+    with st.expander("Peer scorecard"):
         table(pd.DataFrame(report["qualitative_story"]["peer_takeaway"]["scorecard_rows"]), hide_empty=True)
         fig = go.Figure()
         off_scale = []
@@ -2638,14 +2731,44 @@ def foreign_ownership_chart(history, color):
     return fig
 
 
+def holder_panel(summary):
+    """Yahoo's current holders, for when no quarterly 13F comparison is available."""
+    held = summary.get("held")
+    saved = summary.get("saved_at")
+    if held is not None:
+        st.html(f"""<div class="ownership-summary fund-kpi">
+            <small>Institutional ownership</small><strong>{escape(held_share(held))}</strong>
+            <small>Of shares, held by institutions worldwide</small></div>""")
+    for title, key in (("Top institutional holders", "institutions"), ("Top mutual funds and ETFs", "funds")):
+        rows = summary.get(key) or []
+        if not rows:
+            continue
+        st.markdown(f"#### {title}")
+        lines = ""
+        for row in rows:
+            share = "&lt;0.01%" if row["pctHeld"] < .0001 else f"{row['pctHeld']:.2%}"
+            lines += (f'<tr><td>{escape(fii.clean_institution_name(row["Holder"]))}</td>'
+                      f'<td class="num">{share}</td></tr>')
+        st.html(f"""<div style="overflow-x:auto"><table class="fii"><thead><tr><th>Holder</th>
+            <th class="num">Company Owned %</th></tr></thead><tbody>{lines}</tbody></table></div>""")
+    st.caption(("Yahoo Finance snapshot saved on " + saved[:10] if saved else "Source: Yahoo Finance")
+               + " · All institutions, not only foreign ones · Funds can also be counted under their manager · "
+               "Quarter-to-quarter buying and selling is not available here.")
+
+
 def fii_panel(symbol, data):
+    if data.get("ownership_summary"):
+        st.subheader("Institutional Ownership")
+        holder_panel(data["ownership_summary"])
+        return
     st.subheader("Global & Foreign Institutional Activity")
     st.caption("How major overseas funds, pension plans, and sovereign wealth funds are trading this stock.")
-    if data["status"] == "error":
+    if data.get("status") == "error":
         st.warning("Couldn’t retrieve this stock’s quarterly data. Please try again shortly.")
         return
-    if data["status"] == "empty":
-        st.info("Institutional ownership snapshots are not bundled in the hosted version.")
+    if data.get("status", "empty") == "empty":
+        st.info("Yahoo Finance and SEC data list no institutional holders for this ticker right now. "
+                "Coverage is thinner outside the U.S.")
         return
     if data["status"] == "unresolved":
         st.info("We couldn’t match this ticker to a unique SEC security identifier.")
@@ -2705,18 +2828,14 @@ def fii_panel(symbol, data):
 def stakeholder_moves(symbol, analyst, fii_summary):
     with st.spinner("Reading SEC ownership reports…"):
         insider = cached_insider_filings(symbol, date.today())
-    verdict = build_smart_money_verdict(insider, fii_summary)
-    accent = THEME[verdict["tone"]] if verdict["tone"] in ("emerald", "rose") else THEME["text"]
-    st.html(f"""<section class="ownership-summary">
-        <small style="color:{THEME['muted']}">Smart money verdict</small>
-        <div style="font-size:20px;line-height:28px;font-weight:600;margin:4px 0;color:{accent}">{escape(verdict["headline"])}</div>
-        {escape(verdict["sentence"])}</section>""")
-    choices = ["Insiders & Founders (Last 90 Days)", "Global / Foreign Funds (Quarterly FII)"]
-    selected = st.pills("Ownership reports", choices, key="ownership_reports", default=choices[0], label_visibility="collapsed")
-    if selected == choices[1]:
-        fii_panel(symbol, fii_summary)
-    else:
-        insider_panel(symbol, analyst, insider)
+    smart_money_card(insider, fii_summary)
+    with st.expander("Insider trades and fund activity"):
+        choices = ["Insiders & Founders (Last 90 Days)", "Global / Foreign Funds (Quarterly FII)"]
+        selected = st.pills("Ownership reports", choices, key="ownership_reports", default=choices[0], label_visibility="collapsed")
+        if selected == choices[1]:
+            fii_panel(symbol, fii_summary)
+        else:
+            insider_panel(symbol, analyst, insider)
 
 
 def valuation_inputs(data):
@@ -2839,7 +2958,7 @@ def main():
     symbol = st.session_state["active_ticker"]
     st.session_state.setdefault("research_section", "Overview")
     sections = {
-        "Overview": ("dashboard", "Latest catalysts, key risks and opportunities, company profile and price targets."),
+        "Overview": ("dashboard", "The verdict, business quality, risks and opportunities, and smart money at a glance."),
         "Financials": ("bar_chart", "Revenue, profit, cash flows, financial statements, and health checklist."),
         "Valuation & Peers": ("balance", "Test valuation assumptions and compare the company with its peers."),
         "Filings & Earnings": ("description", "Earnings calls, changes in annual risks and recent filings."),
@@ -2956,16 +3075,18 @@ def render_section(section, symbol, analyst, qp_from):
                   (data.get("sector"), "Your custom estimate" if custom else ""), slot=slot)
     if section == "Overview":
         details = executive(data, report, analyst, fii_summary)
-        latest_news(symbol, data["news"])
-        if not analyst:
+        with st.expander(module_label("Latest news and catalysts", f"{len(data['news'])} headlines" if data["news"] else None)):
+            latest_news(symbol, data["news"])
+        with st.expander("Key drivers and signals"):
             render_top_drivers(data)
-        thesis_note(symbol)
-        signal_strip(build_proactive_signals(data["canonical_metrics"], fii_summary,
-                                             cached_insider_filings(symbol, date.today()), result))
+            signal_strip(build_proactive_signals(data["canonical_metrics"], fii_summary,
+                                                 cached_insider_filings(symbol, date.today()), result))
         if analyst:
-            valuation(data, analyst)
-            st.write(report["summary"])
-            st.write(report["timing"])
+            with st.expander("Price chart and forensic scorecard"):
+                valuation(data, analyst)
+                st.write(report["summary"])
+                st.write(report["timing"])
+        thesis_note(symbol)
         business_modules(data, report, details, analyst)
     elif section == "Financials":
         financials(data)

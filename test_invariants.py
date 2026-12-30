@@ -21,6 +21,9 @@ PEER_ARCHETYPES = {"MSFT", "WMT", "JPM", "AAPL", "SPCX", "TSM"}
 TICKERS = ["GE", "ABUS", "ABBV", "AVGO", "MSFT", "WMT", "AMZN", "GOOGL", "AAPL", "SPCX", "COHR", "JPM", "TSM", "BA", "NVDA", "BE"]
 
 
+NO_SIGNALS = dict(source="none", points={})
+
+
 def clean(value, path="root"):
     if isinstance(value, pd.DataFrame):
         clean(value.to_dict("records"), path)
@@ -1188,7 +1191,9 @@ def test_signed_flows_and_titles():
     snapshot = analyzer.prepare_snapshot(data)
     report = analyzer.generate_hybrid_report(data["ticker"], snapshot)
     assert report["canonical_metrics"] is snapshot["canonical_metrics"]
-    with patch.object(ui, "st") as st, patch.object(ui, "cached_insider_filings"), patch.object(ui, "cached_fii"), \
+    with patch.object(ui, "st") as st, patch.object(ui, "cached_insider_filings", return_value={}), \
+            patch.object(ui, "cached_fii", return_value={}), patch.object(ui, "cached_risk_themes", return_value=[]), \
+            patch.object(ui, "cached_business_signals", return_value=NO_SIGNALS), \
             patch.object(ui, "dossier") as pdf_call:
         st.columns.return_value = [st.container() for _ in range(4)]
         details = ui.executive(snapshot, report, False)
@@ -1534,14 +1539,17 @@ def check_sections(data):
     for section in ("Overview", "Financials", "Valuation & Peers", "Filings & Earnings", "Sales & Ratios"):
         with ExitStack() as stack:
             stack.enter_context(patch.object(ui, "snapshot", return_value=data))
-            stack.enter_context(patch.object(ui, "cached_insider_filings", return_value={}))
+            stack.enter_context(patch.object(ui, "cached_insider_filings", return_value=dict(error="SEC data unavailable.")))
             stack.enter_context(patch.object(ui, "cached_fii", return_value={}))
             stack.enter_context(patch.object(ui, "cached_risk_themes", return_value=[]))
+            stack.enter_context(patch.object(ui, "cached_business_signals", return_value=NO_SIGNALS))
             stack.enter_context(patch.object(ui, "dossier", return_value=b"%PDF"))
             app = AppTest.from_function(page, default_timeout=30)
             app.query_params["ticker"] = data["ticker"]
-            app.session_state["research_section"] = section
             app.run()
+            app.session_state["research_section"] = section  # Opening a ticker always starts on Overview.
+            app.run()
+            assert any(f"**{section}**" in note.value for note in app.markdown), section
         assert not app.exception, (data["ticker"], section, app.exception)
         assert any("Quote data temporarily unavailable" in note.value for note in app.info), section
 
@@ -2256,10 +2264,11 @@ def test_walkthrough():
     with patch.object(ui, "st") as st, patch.object(ui, "financial_history", st.history), \
             patch.object(ui, "piotroski_card", st.checklist):
         ui.financials(data)
-        assert [call[0] for call in st.mock_calls] == ["history", "markdown", "history", "markdown", "checklist"]
+        # Charts stay open. The full tables wait inside closed, labelled sections.
+        assert [call[0] for call in st.mock_calls if "__" not in call[0]] == ["history", "expander", "history", "expander", "checklist"]
         assert [call.args[1] for call in st.history.call_args_list] == ["chart", "table"]
-        assert [call.args[0] for call in st.markdown.call_args_list] == [
-            "**Financial Statements**", "**Piotroski Financial Health Checklist**"]
+        assert [(call.args[0], call.kwargs) for call in st.expander.call_args_list] == [
+            ("Financial statements", {}), ("Piotroski financial health checklist", {})]
     with patch.object(ui, "st") as st:
         st.session_state = {"TEST_forward_growth": -5.0}
         base = analyzer.prepare_snapshot(data, rates=model.default_dcf_rates(data))
@@ -2859,7 +2868,8 @@ def run():
             if ticker == "OFFLINE":
                 # A real key must never turn these into network calls, nor saved quotes change their results.
                 # test_finnhub.py and test_yahoo_snapshot.py cover the fallbacks.
-                with patch.object(fetch.finnhub, "api_key", return_value=""), patch.object(fetch, "snapshot_entry", return_value={}):
+                with patch.object(fetch.finnhub, "api_key", return_value=""), patch.object(fetch, "snapshot_entry", return_value={}), \
+                        patch("news_summary.gemini_api_key", return_value=""):
                     offline()
                 insider_fixtures()
                 fii_fixtures()

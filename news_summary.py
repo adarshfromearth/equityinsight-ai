@@ -115,11 +115,12 @@ def extract_summary(rows, bodies):
 
 
 def gemini_api_key():
+    """The one place that reads the key: Streamlit secrets first, then the environment."""
     try:
         key = st.secrets.get("GEMINI_API_KEY")
     except (FileNotFoundError, KeyError):
         key = None
-    return (key or "").strip() or (os.environ.get("GEMINI_API_KEY") or "").strip()
+    return str(key or "").strip() or (os.environ.get("GEMINI_API_KEY") or "").strip()
 
 
 def gemini_json(key, prompt, schema):

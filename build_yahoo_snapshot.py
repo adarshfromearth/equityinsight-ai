@@ -137,6 +137,21 @@ def fx_pairs(info):
     return {f"{a}{b}=X" for a, b in pairs if a and b and a != b}
 
 
+def update_ownership(entry, symbol, yahoo):
+    """Store the holder summary. A reply that lost a part leaves the saved one alone."""
+    def read():
+        ticker = fetch.yf.Ticker(symbol)
+        return fetch.compact_ownership(ticker.major_holders, ticker.institutional_holders,
+                                       ticker.mutualfund_holders)
+    try:
+        summary = yahoo._ask(read)
+    except Exception as exc:
+        print(f"{symbol}: ownership unchanged. {fetch.yahoo_error(exc)}", flush=True)
+        return
+    if summary and set(entry.get("ownership") or {}) - {"saved_at"} <= set(summary):
+        entry["ownership"] = dict(summary, saved_at=utc_now())
+
+
 def refresh(tickers, core, yahoo):
     """Update tickers in place. Return the core symbols whose quotes were renewed."""
     done = {s for s in core if update_quote(tickers, s, yahoo)}
@@ -159,6 +174,8 @@ def refresh(tickers, core, yahoo):
     needed = {pair for s in peers | set(core) if s in tickers for pair in fx_pairs(tickers[s]["info"])}
     for pair in sorted(needed):
         update_quote(tickers, pair, yahoo)
+    for symbol in sorted(done):
+        update_ownership(tickers[symbol], symbol, yahoo)
     return done
 
 

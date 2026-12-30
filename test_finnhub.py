@@ -207,6 +207,7 @@ class FinnhubTests(unittest.TestCase):
         with patch.object(finnhub.time, "sleep", REAL_SLEEP), \
                 patch.object(ui, "snapshot", return_value=data), patch.object(ui, "cached_insider_filings", return_value={}), \
                 patch.object(ui, "cached_fii", return_value={}), patch.object(ui, "cached_risk_themes", return_value=[]), \
+                patch.object(ui, "cached_business_signals", return_value=dict(source="none", points={})), \
                 patch.object(ui, "dossier", return_value=b"%PDF"):
             app = AppTest.from_function(page, default_timeout=30)
             app.query_params["ticker"] = "AAPL"
