@@ -115,7 +115,7 @@ STYLE = Template("""
 
 /* Cards */
 .thesis,.report-summary,.ownership-summary,.sales-card,.management-summary,
-.statement,.health-list,.health-intro,[data-testid="stMetric"],
+[data-testid="stMetric"],
 .stApp [class*="st-key-panel_"],.stApp [data-testid="stExpander"] > details {
  background:var(--card);border:var(--hairline);border-radius:12px}
 .thesis,.report-summary,.ownership-summary,.management-summary {
@@ -204,30 +204,29 @@ a.peer-back:is(:hover,:focus-visible) {border-color:var(--line_strong)}
 .moves td:first-child a {color:var(--text)}
 :is(.rival-wrap,.moves,.fii) tbody tr:hover>* {background:var(--card_hover)}
 
-.statement {overflow-x:auto}
+.statement {overflow-x:auto;padding-bottom:16px}
 .statement table {width:100%;border-spacing:0;border-collapse:separate;font-size:14px}
 .statement tr {--surface:var(--card)}
-.statement tr.summary {--surface:var(--card_hover);font-weight:600}
-.statement tbody tr:hover {--surface:#2B2B2E}
-.statement tr>* {background:var(--surface);border:0;padding:8px 20px;line-height:20px;text-align:right;
- min-width:128px;white-space:nowrap;font-weight:inherit}
+.statement tr.summary {font-weight:600}
+.statement tbody tr:hover {--surface:var(--card_hover)}
+.statement tr>* {background:var(--surface);border:0;padding:8px;line-height:20px;text-align:right;
+ min-width:88px;white-space:nowrap;font-weight:inherit}
 .statement tbody tr>* {border-top:var(--hairline)}
-.statement thead th {color:var(--muted);font-size:12px;font-weight:500}
+.statement thead th {color:var(--muted);font-size:12px;font-weight:400}
 .statement thead .rolling {color:var(--text)}
 .statement tr>:first-child {position:sticky;left:0;text-align:left;white-space:normal;
- min-width:min(200px,40vw);box-shadow:1px 0 var(--line)}
-/* On phones, start the scroll at the newest period instead of the oldest. */
-@media(max-width:767px){.statement {direction:rtl} .statement table {direction:ltr}}
-.health-intro {padding:16px 20px;font-size:14px;line-height:20px}
-.health-intro strong {display:block;margin-bottom:4px}
+ min-width:min(200px,32vw);padding-left:0}
+.statement tr>:last-child {padding-right:0}
+@media(max-width:767px){.statement.newest-last {direction:rtl} .statement table {direction:ltr}
+.statement tr>:first-child {box-shadow:1px 0 var(--line)}}
 .health-test {display:grid;grid-template-columns:48px 1fr auto;gap:12px;align-items:center;
- padding:12px 20px;font-size:14px;line-height:20px;--ink:var(--muted)}
+ padding:8px 0;font-size:14px;line-height:20px;--ink:var(--muted)}
 .health-test+.health-test {border-top:var(--hairline)}
 .health-test.pass {--ink:var(--emerald)}
 .health-test.fail {--ink:var(--rose)}
 .health-test b {color:var(--ink);font-size:12px}
 .health-test span {color:var(--muted);text-align:right}
-@media(max-width:650px){.health-test {grid-template-columns:48px 1fr;gap:4px 12px}
+@media(max-width:650px){.health-test {grid-template-columns:48px 1fr;gap:4px 12px;align-items:start}
 .health-test span {grid-column:2;text-align:left}}
 
 /* Metrics */
@@ -455,7 +454,7 @@ $tab_positions
 [class*="st-key-foreign_history_"] [data-testid="stFullScreenFrame"] {min-width:var(--history-width)}
 $history_widths
 
-/* Overview and Valuation & Peers: one calm column. See UI_GUIDELINES.md.
+/* Overview, Financials and Valuation & Peers: one calm column. See UI_GUIDELINES.md.
    Pillars are flat sections split by a divider, and an expander is the only box around its content. */
 .stApp $calm {gap:24px}
 $calm > :is([class*="st-key-pillar_"],.stLayoutWrapper:has(> [class*="st-key-pillar_"])) {margin-top:8px}
@@ -487,6 +486,8 @@ $calm [data-testid="stHtml"] > small {display:block}
 .blend small {display:block;margin-bottom:4px;color:var(--muted)}
 .blend strong {display:block;font-size:20px;line-height:28px;overflow-wrap:anywhere}
 .stApp .st-key-pillar_blend {gap:12px}
+.stApp .st-key-financial_sections {gap:8px}
+.st-key-financial_trend {padding-bottom:16px}
 .stApp .st-key-pillar_peers {gap:8px}
 .market-note {font-size:14px;line-height:20px}
 .health-groups {display:flex;flex-wrap:wrap;gap:4px 24px;font-size:14px;line-height:20px;color:var(--muted)}
@@ -614,7 +615,7 @@ html,.stApp [data-testid="stMain"] {scroll-behavior:smooth}
 }
 </style>
 """).substitute(
-    THEME, calm=":is(.st-key-section_body_dashboard,.st-key-section_body_balance)", history_widths="\n".join(f".st-key-foreign_history_{n} {{--history-width:{80 + n * 52}px}}" for n in range(1, 9)),
+    THEME, calm=":is(.st-key-section_body_dashboard,.st-key-section_body_bar_chart,.st-key-section_body_balance)", history_widths="\n".join(f".st-key-foreign_history_{n} {{--history-width:{80 + n * 52}px}}" for n in range(1, 9)),
     tab_positions="\n".join(
         f'.st-key-research_sections [role="radiogroup"]:has(> button:nth-of-type({n + 1}):is([kind="segmented_controlActive"],'
         f'[aria-checked="true"],[aria-pressed="true"]))::after {{--tab:{n}}}' for n in range(1, 5)),
@@ -1801,13 +1802,13 @@ def core_ratios(data, row):
     st.html('<div class="ratio-strip">' + "".join(cells) + '</div>')
 
 
-def period_controls(data, view):
+def period_controls(data):
     quarters = data.get("quarterly_financials") or []
     annual = data.get("financials") or []
     mode = st.segmented_control("Reporting period", ["Annual", "Quarterly"],
                                 default="Annual" if annual or data.get("ttm_statement") or not quarters else "Quarterly",
                                 disabled=not quarters, label_visibility="collapsed",
-                                key=f"period_{view}_{data['ticker']}")
+                                key=f"period_{data['ticker']}")
     quarterly = mode == "Quarterly"
     periods = statement_periods(data, quarterly)
     if quarterly and quarters:
@@ -1828,16 +1829,22 @@ def period_controls(data, view):
 
 
 @st.fragment
-def financial_history(data, view):
-    periods, caption = period_controls(data, view)
-    if not periods:
-        st.caption("No financial statements available.")
-    elif view == "chart":
-        trend_charts(periods, data.get("financial_currency") or data.get("currency"))
-    else:
-        statement_cards(data, periods)
-    if caption:
-        st.caption(caption)
+def financial_history(data):
+    """The trend chart and the full statements. One period control drives both."""
+    currency = data.get("financial_currency") or data.get("currency")
+    with st.container(key="financial_trend", gap="small"):
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+            st.html('<h3 class="pillar-title">Revenue and profit</h3>', width="content")
+            periods, caption = period_controls(data)
+        if periods:
+            trend_charts(periods, currency)
+        else:
+            st.caption("No financial statements available.")
+        if caption:
+            st.caption(caption)
+    if periods:
+        with st.expander("Financial statements"):
+            statement_cards(data, periods)
 
 
 def money_axis(values, unit):
@@ -1864,7 +1871,8 @@ def trend_charts(periods, currency):
         if all(v is None for v in values):
             continue
         plotted += values
-        colors = [THEME["rose" if v is not None and v < 0 else "emerald"] for v in values]
+        # Rose marks a loss. A profit is not a verdict, so it stays neutral.
+        colors = [THEME["rose"] if v is not None and v < 0 else THEME["text"] for v in values]
         labels = trend_amounts(values, unit)
         fig.add_bar(x=dates, y=values, name=name,
                     marker_color=REVENUE_BAR if name == "Revenue" else colors,
@@ -1872,13 +1880,14 @@ def trend_charts(periods, currency):
                     textposition="outside", cliponaxis=False, textfont_color=THEME["text"],
                     hovertemplate="%{text}<extra>%{fullData.name}</extra>")
     if fig.data:
-        with st.container(border=True):
-            st.markdown("**Revenue & Profit**")
-            fig.update_xaxes(type="category")
-            fig.update_yaxes(title=currency, **money_axis(plotted, unit))
-            fig.update_layout(height=320, bargap=.36, bargroupgap=.08, margin=dict(t=24, b=40, l=64, r=20),
-                              legend=dict(orientation="h", y=-.17), hovermode="x unified")
-            chart(fig)
+        fig.update_xaxes(type="category", showgrid=False, tickangle=0, tickvals=dates,
+                         ticktext=[label.replace(" (", "<br>(") for label in dates])
+        fig.update_yaxes(**money_axis(plotted, unit))
+        # Hide bar labels that would shrink below caption size on phones. The tooltip and statements keep them.
+        fig.update_layout(height=320, bargap=.36, bargroupgap=.08, margin=dict(t=24, b=40, l=56, r=4),
+                          legend=dict(orientation="h", y=-.2), hovermode="x unified",
+                          uniformtext=dict(minsize=12, mode="hide"))
+        chart(fig)
 
 
 def case_cards(groups):
@@ -1974,14 +1983,13 @@ def business_modules(data, report, details, analyst):
 
 
 def financials(data):
-    financial_history(data, "chart")
-    with st.expander("Financial statements"):
-        financial_history(data, "table")
-    with st.expander("Piotroski financial health checklist"):
-        piotroski_card(data["forensics"], data.get("financial_currency") or data.get("currency"),
-                       data.get("financials") or [])
-    if data["issues"]:
-        st.caption(_currency_text("Data coverage · " + " · ".join(data["issues"])))
+    with st.container(key="financial_sections", gap="small"):
+        financial_history(data)
+        with st.expander("Piotroski financial health checklist"):
+            piotroski_card(data["forensics"], data.get("financial_currency") or data.get("currency"),
+                           data.get("financials") or [])
+        if data["issues"]:
+            st.caption(_currency_text("Data coverage · " + " · ".join(data["issues"])))
 
 
 def sales_and_ratios(data, report, analyst, fii_summary):
@@ -2513,13 +2521,13 @@ def annual_statements(data, periods=None):
 
 
 STATEMENTS = {
-    "Income Statement": ("Revenue", "Cost of revenue", "Gross profit", "R&D", "R&D intensity", "SG&A",
+    "Income statement": ("Revenue", "Cost of revenue", "Gross profit", "R&D", "R&D intensity", "SG&A",
                          "Operating income", "Operating margin", "Ebitda", "EBIT", "Pretax income",
                          "Tax provision", "Effective tax rate", "Other tax interest", "Net income", "Diluted shares"),
-    "Balance Sheet": ("Total cash", "Current assets", "Assets", "Current liabilities", "Long term debt",
+    "Balance sheet": ("Total cash", "Current assets", "Assets", "Current liabilities", "Long term debt",
                       "Debt", "Liabilities", "Retained earnings", "Equity", "Working capital",
                       "True debt to equity", "Shares"),
-    "Cash Flow": ("Operating cash flow", "Capital spending", "Free cash flow"),
+    "Cash flow": ("Operating cash flow", "Capital spending", "Free cash flow"),
 }
 SUMMARY_ROWS = {"Revenue", "Gross profit", "Operating income", "Net income", "Assets", "Liabilities",
                 "Equity", "Operating cash flow", "Free cash flow"}
@@ -2535,10 +2543,11 @@ def statement_cards(data, periods):
     labels = {"Revenue": "Total revenue", "Ebitda": "EBITDA", "Assets": "Total assets",
               "Liabilities": "Total liabilities", "Other tax interest": "Other, tax & interest",
               "True debt to equity": "Debt / equity", "Long term debt": "Long-term debt"}
+    st.caption(f"{currency} · T = trillions, B = billions, M = millions, K = thousands · Period end dates {span}")
+    # Phones start the scroll at the newest period, which is last unless the columns are quarters.
+    order = "" if frame.columns.empty or frame.columns[0].startswith("Q") else " newest-last"
     for title, metrics in STATEMENTS.items():
         st.markdown(f"**{title}**")
-        timing = "As of" if title == "Balance Sheet" else "Periods ending"
-        st.caption(f"{currency} · T = trillions, B = billions, M = millions, K = thousands · {timing} {span}")
         rows = []
         for metric in metrics:
             if metric not in frame.index or (frame.loc[metric] == "N/A").all():
@@ -2547,7 +2556,7 @@ def statement_cards(data, periods):
             style = "summary" if metric in SUMMARY_ROWS else ""
             rows.append(f'<tr class="{style}"><th scope="row">{escape(labels.get(metric, metric))}</th>{cells}</tr>')
         if rows:
-            st.html(f'<div class="statement" tabindex="0"><table aria-label="{title}"><thead><tr>'
+            st.html(f'<div class="statement{order}" tabindex="0"><table aria-label="{title}"><thead><tr>'
                     f'<th scope="col">Line item</th>{headers}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
         else:
             st.caption("No reported figures for these periods.")
@@ -2586,9 +2595,8 @@ def health_value(test, value, currency):
 
 
 def piotroski_card(facts, currency, years):
-    st.html("""<div class="health-intro"><strong>What is the Piotroski Score?</strong>
-        It's a simple 9-point health checklist that looks at a company's profits, cash flow, debt, and efficiency
-        to see if the business is getting stronger or weaker over time. Higher scores mean healthier fundamentals.</div>""")
+    st.markdown("Nine yes-or-no checks on profits, cash flow, debt and efficiency. They show whether the business is getting "
+                "stronger or weaker over time. Higher scores mean healthier fundamentals.")
     dates = [str(row.get("fiscal_date") or "N/A") for row in years[:2]]
     if dates:
         st.caption("Fiscal years ending " + " vs. ".join(dates) + " · Annual tests only")
@@ -3008,7 +3016,7 @@ def main():
         )
         st.session_state["last_section"] = section
         icon, subtitle = sections[section]
-        if section not in ("Overview", "Valuation & Peers"):  # These open with the company name. The tab already names them.
+        if section not in ("Overview", "Financials", "Valuation & Peers"):  # These open with the company name. The tab already names them.
             with st.container(key=f"section_heading_{icon}"):
                 st.markdown(f"**{section}** {subtitle}")
     # Clear the prior section before a slow provider can leave stale cards under the new title.

@@ -1557,7 +1557,8 @@ def check_sections(data):
             app.run()
             app.session_state["research_section"] = section  # Opening a ticker always starts on Overview.
             app.run()
-            opening = {"Overview": "Verdict and valuation", "Valuation & Peers": "Peer snapshot"}.get(section)
+            opening = {"Overview": "Verdict and valuation", "Financials": "Revenue and profit",
+                       "Valuation & Peers": "Peer snapshot"}.get(section)
             if opening:  # These open with the company name instead of a section heading.
                 assert any(opening in str(block.proto) for block in app.get("html")), section
             else:
@@ -2276,11 +2277,10 @@ def test_walkthrough():
     with patch.object(ui, "st") as st, patch.object(ui, "financial_history", st.history), \
             patch.object(ui, "piotroski_card", st.checklist):
         ui.financials(data)
-        # Charts stay open. The full tables wait inside closed, labelled sections.
-        assert [call[0] for call in st.mock_calls if "__" not in call[0]] == ["history", "expander", "history", "expander", "checklist"]
-        assert [call.args[1] for call in st.history.call_args_list] == ["chart", "table"]
+        # The chart stays open. The checklist waits inside a closed, labelled section.
+        assert [call[0] for call in st.mock_calls if "__" not in call[0]] == ["container", "history", "expander", "checklist"]
         assert [(call.args[0], call.kwargs) for call in st.expander.call_args_list] == [
-            ("Financial statements", {}), ("Piotroski financial health checklist", {})]
+            ("Piotroski financial health checklist", {})]
     with patch.object(ui, "st") as st:
         st.session_state = {"TEST_forward_growth": -5.0}
         base = analyzer.prepare_snapshot(data, rates=model.default_dcf_rates(data))
