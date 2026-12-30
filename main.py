@@ -2755,9 +2755,9 @@ def fund_split(data):
         </div>"""
 
 
-def foreign_ownership_chart(history, color):
+def foreign_ownership_chart(history):
+    """Ownership by quarter. The latest bar is brighter, not green or red: the fund signal can differ from the change."""
     values = [row["ownership_percent"] for row in history]
-    low, high = min(values), max(values)
     hover = []
     for row in history:
         change = row.get("qoq_change_pp")
@@ -2766,7 +2766,7 @@ def foreign_ownership_chart(history, color):
                       f"{count:,}" if count is not None else "Unavailable"])
     fig = go.Figure(go.Bar(
         x=[r["quarter"] for r in history], y=values, customdata=hover,
-        marker_color=[REVENUE_BAR] * (len(values) - 1) + [color],
+        marker_color=[REVENUE_BAR] * (len(values) - 1) + [THEME["text"]],
         texttemplate="%{y:.2f}%", textposition="outside", cliponaxis=False,
         textfont=dict(color=THEME["text"], size=12),
         hovertemplate=("<b>%{x}</b><br>Foreign ownership · %{y:.2f}%"
@@ -2777,7 +2777,7 @@ def foreign_ownership_chart(history, color):
         hoverlabel=dict(bgcolor=THEME["card_hover"], bordercolor=THEME["line_strong"], font_color=THEME["text"]),
         xaxis=dict(type="category", automargin=True, tickfont=dict(size=12, color=THEME["muted"])),
         yaxis=dict(automargin=True, ticksuffix="%", showgrid=True, gridcolor=THEME["line"],
-                   tickfont=dict(size=12, color=THEME["muted"]), range=[max(0, low * .75), high * 1.18 or 1]))
+                   tickfont=dict(size=12, color=THEME["muted"]), range=[0, max(values) * 1.18 or 1]))
     return fig
 
 
@@ -2845,7 +2845,7 @@ def fii_panel(symbol, data):
         st.caption("Shares outstanding are unavailable for this stock.")
     else:
         history = data["history"]
-        fig = foreign_ownership_chart(history, color)
+        fig = foreign_ownership_chart(history)
         with st.container(key=f"foreign_history_{len(history)}"):
             st.plotly_chart(fig, theme=None, config={"displayModeBar": False})
         st.caption("Estimates use today’s shares outstanding for all quarters. Changes are in percentage points (pp).")

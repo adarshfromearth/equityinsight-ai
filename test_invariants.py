@@ -2856,10 +2856,12 @@ def fii_fixtures():
         assert result["history"][0]["ownership_percent"] == 5
         assert [r["fii_count"] for r in result["history"]] == [1, 0]
         assert [r["qoq_change_pp"] for r in result["history"]] == [None, -5]
-        chart = ui.foreign_ownership_chart(result["history"], ui.THEME["rose"])
-        assert chart.data[0].marker.color[-1] == "#F87171"
+        chart = ui.foreign_ownership_chart(result["history"])
+        assert chart.data[0].marker.color[-1] == ui.THEME["text"]  # Neutral, whichever way the funds traded.
         assert list(chart.data[0].customdata[-1]) == ["-5.00 pp", "0"]
         assert chart.layout.yaxis.range == (0, 5 * 1.18)
+        steady = [dict(quarter=q, ownership_percent=v) for q, v in (("2026Q2", 10.74), ("2026Q3", 10.13))]
+        assert ui.foreign_ownership_chart(steady).layout.yaxis.range[0] == 0  # Small changes must look small.
         assert result["top_holders"][0]["action_type"] == "SOLD_OUT"
         assert result["fii_count"] == 0 and result["funds_selling_count"] == 1
         assert result["qoq_net_value_change_usd"] == -50
