@@ -500,9 +500,13 @@ def check_stance_sync(data, pdf_text=None):
         display.session_state = {}
         display.empty.return_value.button.return_value = False
         ui.executive_thesis(data)
-        badge = display.empty.return_value.html.call_args.args[0]
-    assert f">{stance}</span>" in badge and f">{conviction}</small>" in badge
-    assert f'>{analyzer.classify_valuation(thesis["upside_pct"])["label"]}</small>' in badge
+        assert "report-summary" in display.empty.return_value.html.call_args.args[0]
+    # On the Overview only the verdict card states the call, so it must match the thesis and the PDF.
+    if data.get("headline"):
+        verdict = unescape(ui.verdict_card(data))
+        assert f">{stance}</strong>" in verdict and f">{conviction}</small>" in verdict
+        if thesis["upside_pct"] is not None:
+            assert f'>{analyzer.classify_valuation(thesis["upside_pct"])["label"]}</span>' in verdict
     if pdf_text:
         first, last = (" ".join(pdf_text[i].split()) for i in (0, 2))
         assert (label in first) if label else ("Stance: " not in first), label
@@ -1255,9 +1259,13 @@ def test_peer_navigation():
 
 def check_report_language(brief):
     pitch, groups, data = check_thesis(brief["thesis"], brief["data"]["name"]), brief["swot"], brief["data"]
-    if groups["threats"]:
+    # News points quote a source, so the thesis words its main risk from the first threat that is not one.
+    quoted = [detail for _, detail in groups["threats"] if " Watch " in detail]
+    assert not any(detail in pitch for detail in quoted), pitch
+    own = [lead for lead, detail in groups["threats"] if detail not in quoted]
+    if own:
         from thesis_text import RISKS
-        assert re.search(r"The main risk(?:, .*?,)? is that " + re.escape(RISKS[groups["threats"][0][0]]), pitch), pitch
+        assert re.search(r"The main risk(?:, .*?,)? is that " + re.escape(RISKS[own[0]]), pitch), pitch
     if brief["valuation"]["is_cashflow_outlier"]:
         assert "Unusual cash flow" in dict(groups["threats"])
     if model.is_financial(data.get("sector"), data.get("industry")):
@@ -1549,7 +1557,10 @@ def check_sections(data):
             app.run()
             app.session_state["research_section"] = section  # Opening a ticker always starts on Overview.
             app.run()
-            assert any(f"**{section}**" in note.value for note in app.markdown), section
+            if section == "Overview":  # It opens with the company name instead of a section heading.
+                assert any("Verdict and valuation" in str(block.proto) for block in app.get("html"))
+            else:
+                assert any(f"**{section}**" in note.value for note in app.markdown), section
         assert not app.exception, (data["ticker"], section, app.exception)
         assert any("Quote data temporarily unavailable" in note.value for note in app.info), section
 
@@ -2888,6 +2899,8 @@ def run():
                     rows.append((ticker, "SKIP", "WARNING no provider data"))
                     continue
                 assert data["financials"], "missing annual statements"
+                # The app reads the news points once and shares them with the PDF. Gemini may choose others if asked again.
+                data["business_signals"] = analyzer.business_signals(data)
                 check(data)
                 v = analyzer.headline_valuation(data)
                 snapshot = analyzer.prepare_snapshot(data)

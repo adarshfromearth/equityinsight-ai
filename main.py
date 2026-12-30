@@ -34,7 +34,7 @@ from scorecard import fair_value_rule, factor_columns, LABELS, NOTE, scorecard
 from analyzer import classify_valuation, fiscal, VALUATION_THRESHOLD
 from analyzer import blend_lines, build_proactive_signals, build_smart_money_verdict, prepare_snapshot, format_company_title, valid_peer_value, _entry_targets
 from dcf_model import fmt_signed_currency, trend_amounts
-from dcf_model import capex_intensity, capex_note, dcf_inputs_line, peer_exclusion_note, screen_peers
+from dcf_model import capex_note, dcf_inputs_line, peer_exclusion_note, screen_peers
 from analyzer import build_dollar_of_sales_breakdown, starter_price, kpi_statuses, build_executive_thesis, sales_margin, core_ratio_values, CASH_NOT_USED
 from analyzer import rival_scorecard, peer_is_winner, peer_snapshot, MULTIPLES, format_peer_ratio
 from analyzer import THIN_FALLBACK, statement_periods, quarter_label, SAFETY_LABEL, SAFETY_MATH, SAFETY_HELP, safety_price
@@ -51,8 +51,8 @@ THEME = {
     "card_hover": "#232325",
     "line": "#2C2C2F",
     "line_strong": "#47474B",
-    "action": "#E4E4E7",
-    # Gold is reserved for the logo, fair value and the "Fairly Valued" verdict.
+    # Gold is the only accent: primary actions, the active tab, the logo and the fair value marker.
+    "action": "#E5B966",
     "gold": "#E5B966",
     "emerald": "#34D399",
     "rose": "#F87171",
@@ -68,6 +68,12 @@ def tone_color(tone):
     return THEME[tone if tone in ("emerald", "rose") else "muted"]
 
 
+def valuation_color(upside):
+    """Green or red for a clear gap to fair value. A fair price stays neutral, never gold."""
+    tone = classify_valuation(upside)["tone"]
+    return THEME["text" if tone == "gold" else tone]
+
+
 STYLE = Template("""
 <style>
 :root { $tokens }
@@ -79,7 +85,7 @@ STYLE = Template("""
 [data-testid="stHeader"] {background:${canvas}f2}
 .block-container {padding-top:4.5rem;max-width:1320px}
 
-/* Type: 12, 14, 16, 20, 24 and 28px. Weights 400, 500 and 600. */
+/* Type: see UI_GUIDELINES.md. The Overview block below holds this page to four sizes and two weights. */
 .stApp :is(h1,h2,h3,h4) {color:var(--text);letter-spacing:0;font-weight:600}
 .stApp :is(h2,h3) {font-size:20px;line-height:28px}
 .stApp :is(h4,h5) {font-size:16px;line-height:24px}
@@ -93,7 +99,7 @@ STYLE = Template("""
 .stApp .eyebrow {color:var(--muted);font-size:12px;line-height:16px;text-wrap:balance}
 .stApp h1.brand-title {
  margin:0;padding:4px 0 8px;
- font-size:24px;line-height:32px;color:var(--text);white-space:nowrap}
+ font-size:20px;line-height:28px;color:var(--text);white-space:nowrap}
 .stApp .brand-title img {height:28px;width:auto;margin:0 12px 0 0;vertical-align:middle;padding:0;border:0;background:none}
 .st-key-brand_header [data-testid="stHeaderActionElements"] {display:none}
 .stApp .st-key-brand_header {padding-bottom:8px;border-bottom:var(--hairline)}
@@ -103,20 +109,20 @@ STYLE = Template("""
 .stApp button[kind="secondary"]:enabled:hover {border-color:var(--line_strong);color:var(--text)}
 .stApp .st-key-ownership_reports button {border-radius:8px}
 .stApp button[kind="primary"] {background:var(--action);border:1px solid var(--action);border-radius:8px;color:var(--canvas)}
-.stApp button[kind="primary"]:enabled:hover {background:#FFFFFF;border-color:#FFFFFF;color:var(--canvas)}
+.stApp button[kind="primary"]:enabled:hover {background:#EFCB87;border-color:#EFCB87;color:var(--canvas)}
 .stApp button:focus {box-shadow:none!important;outline:none!important}
 .stApp button:focus-visible {outline:2px solid var(--action)!important;outline-offset:2px}
 
 /* Cards */
-.thesis,.report-summary,.ownership-summary,.sales-card,.management-summary,.compare-card,.case-panel,
+.thesis,.report-summary,.ownership-summary,.sales-card,.management-summary,.compare-card,
 .statement,.health-list,.health-intro,[data-testid="stMetric"],
-.stApp [class*="st-key-panel_"],.stApp [data-testid="stExpander"] details {
+.stApp [class*="st-key-panel_"],.stApp [data-testid="stExpander"] > details {
  background:var(--card);border:var(--hairline);border-radius:12px}
 .thesis,.report-summary,.ownership-summary,.management-summary,.compare-card {
  padding:16px 20px;font-size:16px;line-height:24px;overflow-wrap:anywhere}
 .report-summary small,.ownership-summary small,.management-summary small,.thesis small {font-size:12px;line-height:16px}
-.stApp :is([data-testid="stMetric"],[class*="st-key-signal_"],.ei-card,.compare-card,.ratio-strip) {transition:border-color 180ms ease}
-.stApp :is([data-testid="stMetric"],.st-key-signals [class*="st-key-signal_"],.ei-card,.compare-card,.ratio-strip):hover {
+.stApp :is([data-testid="stMetric"],.ei-card,.compare-card,.ratio-strip) {transition:border-color 180ms ease}
+.stApp :is([data-testid="stMetric"],.ei-card,.compare-card,.ratio-strip):hover {
  border-color:var(--line_strong)}
 .card-title {font-size:16px;line-height:24px;font-weight:600}
 .tag {display:inline-block;border-radius:4px;padding:0 8px;font-size:12px;line-height:20px;font-weight:500;
@@ -152,13 +158,12 @@ STYLE = Template("""
 .sales-bar:empty,.sales-key:empty {display:none}
 .sales-key {display:flex;flex-wrap:wrap;gap:8px 24px;margin-top:16px;color:var(--muted);font-size:14px}
 .sales-key i {display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:8px}
-.ratio-help {cursor:help;color:var(--muted);display:inline-block;text-align:center;border:1px solid currentColor;
- border-radius:50%;width:16px;font-size:12px;line-height:14px}
+.ratio-help {cursor:help;color:var(--steel);display:inline-block;font-size:12px;line-height:16px;padding:0 4px}
 .ratio-help span {display:none;position:absolute;left:0;bottom:95%;width:min(385px,80vw);padding:12px;background:var(--card_hover);
  color:var(--text);border:1px solid var(--line_strong);border-radius:8px;font-size:14px;line-height:20px;text-align:left;z-index:5}
 .ratio-strip div {position:relative}
 .ratio-strip div:nth-last-child(-n+2) .ratio-help span {left:auto;right:0}
-.ratio-help span small {display:block;margin-top:4px;color:var(--muted);font-size:inherit}
+.ratio-help span small {display:block;margin-top:4px;color:var(--muted);font-size:12px;line-height:16px}
 .ratio-strip div:hover .ratio-help span,.ratio-help:focus span {display:block}
 @media(max-width:750px){.ratio-strip div:nth-child(even) .ratio-help span{left:auto;right:0}.ratio-strip div:last-child .ratio-help span{left:0;right:auto}}
 .ratio-strip {display:grid;grid-template-columns:repeat(5,1fr);background:var(--card);border:var(--hairline);border-radius:12px}
@@ -168,15 +173,14 @@ STYLE = Template("""
 @media(max-width:750px){.ratio-strip{grid-template-columns:repeat(2,1fr)}.ratio-strip div+div {border-left:0}}
 
 /* News */
-.st-key-panel_news h2.news-title {margin:0;padding:0}
-.st-key-panel_news .news-item {padding:12px 0;font-size:16px;font-weight:500;line-height:24px;overflow-wrap:anywhere}
-.st-key-panel_news .news-item:not(:last-child) {border-bottom:var(--hairline)}
-.st-key-panel_news .news-item a {font:inherit;color:inherit;text-decoration:none}
-.st-key-panel_news .news-item a:is(:hover,:focus-visible) {text-decoration:underline;text-underline-offset:3px}
-.st-key-panel_news .news-item small {display:block;margin-top:4px;font-size:12px;line-height:16px;font-weight:400;color:var(--muted)}
-.st-key-panel_news .news-summary {
- border:var(--hairline);border-radius:8px;padding:16px;overflow-wrap:anywhere;font-size:14px;line-height:20px}
-.st-key-panel_news .news-summary li {font-size:14px;line-height:20px}
+.st-key-overview_news .news-item {padding:12px 0;font-size:14px;line-height:20px;overflow-wrap:anywhere}
+.st-key-overview_news .news-item:not(:last-child) {border-bottom:var(--hairline)}
+.st-key-overview_news .news-item a {font:inherit;color:inherit;text-decoration:none}
+.st-key-overview_news .news-item a:is(:hover,:focus-visible) {text-decoration:underline;text-underline-offset:3px}
+.st-key-overview_news .news-item small {display:block;margin-top:4px;font-size:12px;line-height:16px;font-weight:400;color:var(--muted)}
+.st-key-overview_news .news-summary {
+ padding-bottom:12px;border-bottom:var(--hairline);overflow-wrap:anywhere;font-size:14px;line-height:20px}
+.st-key-overview_news .news-summary li {font-size:14px;line-height:20px}
 
 /* Tables */
 .peer-badge {display:inline-block;color:var(--muted);background:var(--card_hover);
@@ -291,7 +295,7 @@ ul.kpi-tests li {font-size:14px;line-height:20px}
 .quote-ticker {position:absolute;left:0;top:0;font-size:16px;line-height:32px;font-weight:600;color:var(--text);opacity:0}
 .quote-figures {display:flex;align-items:center;gap:12px;flex:none;line-height:32px;white-space:nowrap}
 .quote-figures b {font-size:16px;font-weight:600;color:var(--tone,var(--text))}
-.quote-figures .tag {color:var(--tone)}
+.quote-figures .tag {color:var(--tone,var(--text))}
 .quote-bar .quote-pinned {display:none}
 @media(max-width:767px) {
  .quote-bar:not(.quote-repeats) {flex-wrap:wrap}
@@ -300,7 +304,7 @@ ul.kpi-tests li {font-size:14px;line-height:20px}
 
 /* Fair value rule: a fixed 52-week scale. Markers beyond it sit in the end gutters. */
 .value-rule {color:var(--muted);font-size:12px;line-height:16px}
-.ei-card .value-rule {padding:12px 20px 16px;border-top:var(--hairline)}
+.ei-card .value-rule {padding:12px 16px 16px;border-top:var(--hairline)}
 .rule-box {background:var(--card);border:var(--hairline);border-radius:12px;padding:12px 20px 16px}
 .rule-key,.rule-ends {display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 24px}
 .rule-key {justify-content:flex-start}
@@ -317,21 +321,21 @@ ul.kpi-tests li {font-size:14px;line-height:20px}
 .rule-fair {width:8px;height:8px;rotate:45deg;background:var(--gold)}
 .rule-key .rule-fair {vertical-align:1px;margin:0 10px 0 2px}
 .ei-card {background:var(--card);border:var(--hairline);border-radius:12px;color:var(--text);font-size:14px;line-height:20px}
-.ei-card .ei-head {display:flex;align-items:center;flex-wrap:wrap;gap:4px 24px;padding:12px 20px;color:var(--muted)}
-.ei-card .ei-head strong {color:var(--text);font-size:16px;line-height:24px;margin-right:auto}
+.ei-card .ei-head {display:flex;align-items:center;flex-wrap:wrap;gap:4px 24px;padding:12px 16px;color:var(--muted)}
+.ei-card .ei-head strong {color:var(--text);font-size:14px;line-height:20px;margin-right:auto}
 .ei-card .ei-head b {color:var(--tone,var(--text));margin-left:4px}
-.ei-card .ei-grid {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;padding:16px 20px;border-top:var(--hairline)}
+.ei-card .ei-grid {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;padding:16px;border-top:var(--hairline)}
+.ei-card .ei-grid:first-child {border-top:0}
 .ei-card .ei-grid>div {min-width:0;overflow-wrap:anywhere}
 .ei-card .ei-factors {grid-template-columns:repeat(5,minmax(0,1fr))}
 .ei-card small {display:block;color:var(--muted);font-size:12px;line-height:16px;margin-bottom:4px}
 .ei-card .ei-quote {grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.4fr)}
-.ei-card .ei-quote strong {display:block;font-size:24px;line-height:32px;color:var(--tone,var(--text))}
+.ei-card .ei-quote strong {display:block;font-size:20px;line-height:32px;color:var(--tone,var(--text))}
 .ei-card .ei-quote>div:first-child strong {font-size:28px}
 .ei-card .ei-range {margin:4px 0 0}
-.ei-card .ei-why {margin:0;padding:12px 20px;border-top:var(--hairline);font-size:16px;line-height:24px}
+.ei-card .ei-why {margin:0;padding:12px 16px;border-top:var(--hairline);font-size:14px;line-height:20px}
 .pillar-title {display:block;font-size:20px;line-height:28px;font-weight:600;margin:4px 0}
-.ei-card .ei-range span {font-weight:500}
-.ei-card details {padding:12px 20px;border-top:var(--hairline);color:var(--muted);font-size:12px;line-height:16px;overflow:auto}
+.ei-card details {padding:12px 16px;border-top:var(--hairline);color:var(--muted);font-size:12px;line-height:16px;overflow:auto}
 .ei-card summary {cursor:pointer}
 .ei-card details table {margin:8px 0}
 .ei-card td,.ei-card th {padding:4px 8px;text-align:right}
@@ -342,34 +346,28 @@ ul.kpi-tests li {font-size:14px;line-height:20px}
  .ei-card .ei-head strong {flex-basis:100%}
 }
 .grade {white-space:nowrap}
-.grade b {display:inline-block;min-width:16px;font-size:16px;color:var(--tone,var(--text))}
+.grade b {display:inline-block;min-width:16px;color:var(--tone,var(--text))}
 
-.module-heading {margin:12px 0 0;color:var(--muted);font-size:14px}
-.stApp [data-testid="stExpander"] summary {padding:12px 20px;cursor:pointer;border-radius:12px;background:transparent}
+.stApp h3.module-heading {margin:0;padding:0;font-size:14px;line-height:20px}
+.stApp [data-testid="stExpander"] > details > summary {padding:12px 16px;cursor:pointer;border-radius:12px;background:transparent}
 .stApp [data-testid="stExpander"] summary p {
  font-size:14px;font-weight:500;line-height:20px;white-space:normal;overflow-wrap:anywhere;color:var(--text)}
-.stApp [data-testid="stExpander"] summary:hover {background:var(--card_hover)}
+.stApp [data-testid="stExpander"] > details > summary:hover {background:var(--card_hover)}
 .stApp [data-testid="stExpander"] summary:focus-visible {outline:2px solid var(--action);outline-offset:2px}
 .stApp [data-testid="stExpander"] details[open] > :not(summary) {min-width:0;max-width:100%}
 
 /* Risks and opportunities share one surface so short lists leave no empty boxes. */
-.case-panel {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
-.case-column {padding:4px 20px}
-.case-column+.case-column {border-left:var(--hairline)}
+.case-panel {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 32px}
 .case-group {padding:12px 0;font-size:14px;line-height:20px;overflow-wrap:anywhere}
 .case-group+.case-group {border-top:var(--hairline)}
-.case-group>strong {font-size:14px;color:var(--case-color)}
+.case-group>strong {color:var(--text)}
 .case-group>small {margin-left:8px;font-size:14px;color:var(--muted)}
-.case-bull {--case-color:var(--emerald)}
-.case-bear {--case-color:var(--rose)}
-.case-group.case-empty {--case-color:var(--muted)}
 .case-group ul {padding-left:16px;margin:8px 0 0}
 .case-group li {margin:4px 0}
 .case-group li::marker {color:var(--muted)}
 @media(max-width:767px) {
  .case-panel {grid-template-columns:minmax(0,1fr)}
- .case-column+.case-column {border-left:0;border-top:var(--hairline)}
- .st-key-module_grid [data-testid="stColumn"] {flex:1 1 100%;width:100%;min-width:100%}
+ .case-column+.case-column {border-top:var(--hairline)}
 }
 
 /* Section navigation */
@@ -386,7 +384,7 @@ $tab_positions
 .st-key-research_sections [role="radiogroup"] button {
  flex:1 1 0;width:auto;min-width:0;height:36px;min-height:36px;padding:0 8px;white-space:nowrap;
  border:0;border-radius:8px;background:transparent;color:var(--muted);justify-content:center}
-.st-key-research_sections button p {font-size:14px;line-height:20px;color:inherit}
+.st-key-research_sections button p {font-size:14px;line-height:20px;font-weight:400;color:inherit}
 .st-key-research_sections [role="radiogroup"] button:hover {color:var(--text)}
 .st-key-research_sections [role="radiogroup"] button:is([kind="segmented_controlActive"],[aria-checked="true"],[aria-pressed="true"]) {
  background:var(--card_hover);color:var(--text)}
@@ -413,8 +411,7 @@ $tab_positions
 
 /* Security search */
 .stApp .st-key-command_dock {position:relative;z-index:30;
- background:var(--card);border:var(--hairline);border-radius:12px;padding:12px 16px;gap:0}
-.dock-label {display:block;width:100%;margin:0 0 8px;color:var(--muted);font-size:12px;line-height:16px}
+ background:var(--card);border:var(--hairline);border-radius:12px;padding:12px;gap:0}
 .stApp .st-key-command_dock button[kind] {height:44px;min-height:44px;padding:0 8px}
 .stApp .st-key-command_dock button[kind="secondary"] {background:transparent;color:var(--muted)}
 .stApp .st-key-command_dock button[kind="primary"] {
@@ -449,13 +446,9 @@ $tab_positions
  .key-drivers strong {width:100%}
  .key-drivers span:is(:hover,:focus)::after {left:0;right:auto;max-width:100%}
 }
-.signal-title {font-size:20px;line-height:28px;font-weight:600}
-.st-key-signals [class*="st-key-signal_"] {
- background:var(--card);border:var(--hairline);border-radius:12px;padding:16px 20px 8px}
-[class*="st-key-signal_rose"] {--signal:var(--rose)}
-[class*="st-key-signal_emerald"] {--signal:var(--emerald)}
+.signal-title {font-size:14px;line-height:20px;font-weight:600}
 .signal-copy small {display:block;color:var(--muted);font-size:12px;line-height:16px}
-.signal-copy strong {display:block;font-size:16px;line-height:24px;margin:4px 0;color:var(--signal,var(--text))}
+.signal-copy strong {display:block;font-size:14px;line-height:20px;margin:4px 0}
 .signal-copy div {font-size:14px;line-height:20px;color:var(--muted)}
 .stApp .st-key-signals button[kind] {color:var(--text);min-height:32px;padding:0;margin-top:4px}
 .st-key-signals button p {font-size:14px}
@@ -466,6 +459,61 @@ $tab_positions
 [class*="st-key-foreign_history_"] [data-testid="stElementContainer"] {overflow-x:auto}
 [class*="st-key-foreign_history_"] [data-testid="stFullScreenFrame"] {min-width:var(--history-width)}
 $history_widths
+
+/* Overview: one calm column. See UI_GUIDELINES.md.
+   Pillars are flat sections split by a divider, and an expander is the only box around its content. */
+.stApp .st-key-section_body_dashboard {gap:24px}
+.st-key-section_body_dashboard > :is([class*="st-key-pillar_"],.stLayoutWrapper:has(> [class*="st-key-pillar_"])) {margin-top:8px}
+.stApp [class*="st-key-pillar_"] {border-top:var(--hairline);padding-top:24px}
+.stApp :is(.st-key-pillar_details,.st-key-pillar_context) {gap:8px}
+.stApp .st-key-page_footer {margin-top:8px;border-top:var(--hairline);padding-top:16px;gap:4px}
+.st-key-section_body_dashboard :is([class*="st-key-pillar_"],[data-testid="stExpander"])
+ :is(.ownership-summary,.report-summary,.thesis,.ei-card,.ratio-strip,[data-testid="stMetric"]) {
+ background:none;border:0;border-radius:0;padding:0}
+.st-key-section_body_dashboard .ratio-strip {gap:16px}
+.st-key-section_body_dashboard .ratio-strip div {padding:0;border:0}
+.st-key-section_body_dashboard [data-testid="stExpander"] .ei-card :is(.ei-grid,details) {padding:0;border:0}
+.st-key-section_body_dashboard [data-testid="stExpander"] .ei-card details {margin-top:16px}
+.st-key-section_body_dashboard [data-testid="stExpander"] .ei-factors {grid-template-columns:repeat(6,minmax(0,1fr))}
+.st-key-section_body_dashboard .report-summary p {margin:0 0 4px}
+.st-key-section_body_dashboard .st-key-pillar_matrix h3 {padding:0 0 12px}
+.st-key-section_body_dashboard .case-column:first-child .case-group:first-child {padding-top:0}
+.st-key-section_body_dashboard .case-column:last-child .case-group:last-child {padding-bottom:0}
+@media(min-width:768px) {.st-key-section_body_dashboard .case-column .case-group:first-child {padding-top:0}}
+.st-key-section_body_dashboard [data-testid="stHtml"] > small {display:block}
+.st-key-forensic_metrics [data-testid="stHorizontalBlock"] {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.st-key-forensic_metrics [data-testid="stColumn"] {width:100%;min-width:0}
+.st-key-forensic_metrics [data-testid="stVerticalBlock"] {gap:4px}
+.health-groups {display:flex;flex-wrap:wrap;gap:4px 24px;font-size:14px;line-height:20px;color:var(--muted)}
+
+/* Overview type: 28 hero, 20 title, 14 body, 12 caption. Weights 400 and 600. */
+.stApp .st-key-section_body_dashboard
+ :is(p,li,dd,label,.ownership-summary,.report-summary,.thesis,.quote-ticker,.quote-figures b) {font-size:14px;line-height:20px}
+.stApp .st-key-section_body_dashboard [data-testid="stCaptionContainer"] :is(p,a) {font-size:12px;line-height:16px}
+/* Popovers open outside .stApp, and only the Overview uses them. */
+body [data-testid="stPopoverBody"] :is(p,li,dd,h5,strong,b,button,[data-testid="stHtml"],[data-testid="stText"]) {font-size:14px;line-height:20px}
+body [data-testid="stPopoverBody"] :is(strong,b,dd,h5,button p) {font-weight:600}
+body [data-testid="stPopoverBody"] :is([data-testid="stCaptionContainer"] p,small) {font-size:12px;line-height:16px}
+.stApp .st-key-section_body_dashboard .quote-name strong {font-size:20px;line-height:28px}
+.stApp .st-key-section_body_dashboard :is(.quote-ticker,.quote-figures) {line-height:28px}
+.stApp .st-key-section_body_dashboard [data-testid="stMetricValue"],
+.stApp .st-key-section_body_dashboard [data-testid="stMetricValue"] p {font-size:20px;line-height:28px}
+.stApp .st-key-section_body_dashboard [data-testid="stMetricLabel"] p {font-size:12px;line-height:16px}
+.stApp :is(.st-key-section_body_dashboard,.st-key-command_dock,.st-key-brand_header) button p,
+.st-key-research_sections button:is([kind="segmented_controlActive"],[aria-checked="true"],[aria-pressed="true"]) p,
+.stApp .st-key-section_body_dashboard [data-testid="stExpander"] summary p,
+.st-key-section_body_dashboard .tag {font-weight:600}
+.st-key-section_body_dashboard .ei-card summary {font-weight:400}
+/* Phones zoom the page when a focused field is smaller than 16px. */
+@media(min-width:768px) {.st-key-security_field input {font-size:14px}}
+@media(max-width:767px) {
+ .st-key-section_body_dashboard [data-testid="stExpander"] .ei-factors {grid-template-columns:repeat(2,minmax(0,1fr))}
+ .st-key-section_body_dashboard [data-testid="stExpander"] [data-testid="stColumn"] {flex:1 1 100%;min-width:100%}
+ .st-key-section_body_dashboard .st-key-forensic_metrics [data-testid="stHorizontalBlock"] {grid-template-columns:repeat(2,minmax(0,1fr))}
+ .st-key-section_body_dashboard [data-testid="stExpander"] :is(.st-key-forensic_metrics,.st-key-telemetry) [data-testid="stColumn"] {min-width:0}
+ .st-key-section_body_dashboard .ei-card :is(td,th) {padding:4px}
+ .st-key-section_body_dashboard .ei-card :is(td,th):first-child {padding-left:0}
+}
 
 /* Scrollbars */
 html,.stApp [data-testid="stMain"] {scroll-behavior:smooth}
@@ -526,6 +574,9 @@ html,.stApp [data-testid="stMain"] {scroll-behavior:smooth}
  @supports (animation-timeline:view()) and (timeline-scope:--a) {
   [data-testid="stMainBlockContainer"] {timeline-scope:--section-exit}
   [class*="st-key-section_heading_"] {view-timeline:--section-exit block;view-timeline-inset:60px 0px}
+  /* The Overview has no section heading, so its bar condenses as the tabs scroll away. */
+  [data-testid="stMainBlockContainer"]:not(:has([class*="st-key-section_heading_"])) .st-key-research_sections {
+   view-timeline:--section-exit block;view-timeline-inset:36px 0px}
   .stElementContainer:has(> [data-testid="stHtml"] > .quote-bar) {
    position:sticky;top:60px;background:none;pointer-events:none}
   .quote-bar::before {
@@ -661,12 +712,12 @@ def table(data, empty="Source data unavailable.", link=None, *, hide_empty=False
                  height=38 + 35 * min(9, len(view)))
 
 
-def chart(fig, title=None, y_title=None):
+def chart(fig, title=None, y_title=None, *, title_size=16):
     fig.update_layout(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)",
                       plot_bgcolor="rgba(0,0,0,0)", font=dict(color=THEME["muted"], family=CHART_FONT, size=12),
                       hoverlabel=dict(bgcolor=THEME["card_hover"], bordercolor=THEME["line_strong"], font_color=THEME["text"]))
     if title:
-        fig.update_layout(title=dict(text=title, font=dict(color=THEME["text"], size=16)), yaxis_title=y_title,
+        fig.update_layout(title=dict(text=title, font=dict(color=THEME["text"], size=title_size)), yaxis_title=y_title,
                           height=365, margin=dict(t=58, b=70, l=55, r=30),
                           legend=dict(orientation="h", y=-.19))
     fig.update_xaxes(gridcolor=THEME["line"], zerolinecolor=THEME["line_strong"])
@@ -815,7 +866,6 @@ def landing():
             analyst = st.segmented_control("Mode", ["Simple Mode", "Analyst Mode"], default="Simple Mode",
                                            label_visibility="collapsed", width="stretch") == "Analyst Mode"
     with st.container(key="command_dock", gap=None):
-        st.html('<div class="dock-label">Security search · Type company name or ticker</div>')
         search, *pills = st.columns([6, 1, 1, 1, 1], vertical_alignment="top")
         with search:
             live_search()
@@ -938,7 +988,7 @@ def valuation_note(valuation, money):
 def upside_details(valuation, money):
     badge = classify_valuation(valuation.get("upside"))
     valuation_note(valuation, money)
-    st.html(f'<strong style="color:{badge["color"]}">{badge["label"]}</strong>')
+    st.html(f'<strong style="color:{valuation_color(valuation.get("upside"))}">{badge["label"]}</strong>')
     price, fair = number(valuation.get("price")), number(valuation.get("fair"))
     st.caption("How far our estimate is above or below today’s price.")
     if price and price > 0 and fair is not None:
@@ -981,7 +1031,7 @@ def estimate_details(valuation, money):
     else:
         target = f'Avg. 12-month target <b>{quote(mean)}</b>'
         if change is not None:
-            color = classify_valuation(change)["color"]
+            color = valuation_color(change)
             target += f' <b style="color:{color}">({signed_percent(change)})</b>'
         sections.append(target)
         coverage = []
@@ -1051,12 +1101,6 @@ def quality_tones(facts):
     )
 
 
-def signal_badge(label):
-    risk = label.startswith(("Divergent", "Pricier", "Lower Profit")) or "Premium" in label
-    tone = "rose" if risk else "emerald" if label == "Aligned Bullish" else "text"
-    st.html(f'<span class="tag" style="color:{THEME[tone]}">{escape(label)}</span>')
-
-
 def render_top_drivers(data):
     tones = {"positive": ("emerald", "+"), "caution": ("rose", "−"), "neutral": ("muted", "•")}
     items = []
@@ -1068,7 +1112,7 @@ def render_top_drivers(data):
             f'<b>{mark}</b> {escape(signal["short_label"])}</span>'
         )
     if items:
-        st.html('<div class="key-drivers"><strong>Key drivers</strong>' + "".join(items) + "</div>")
+        st.html('<div class="key-drivers">' + "".join(items) + "</div>")
 
 
 def share_price_context(data):
@@ -1124,9 +1168,7 @@ def ai_badge(source, label="Gemini Summary"):
 
 def executive_thesis(data, swot=None):
     thesis = build_executive_thesis(data, swot)
-    valuation_badge = classify_valuation(thesis["upside_pct"])
     ticker, stance = data["ticker"], thesis["stance"]
-    color = {"BUY": THEME["emerald"], "SELL": THEME["rose"]}.get(stance, THEME["text"])
     cache = st.session_state.setdefault("executive_theses", {})
     key = (ticker, stance)
     # A rate override or quote refresh may change the numbers without changing stance.
@@ -1152,19 +1194,9 @@ def executive_thesis(data, swot=None):
         badge = ai_badge(result["source"], "AI Polished · Powered by Gemini")
     elif result:
         status.caption(f"AI polish unavailable: {result['error_message']}")
-    card.html(f"""
-        <div class="report-summary">
-          <div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;margin-bottom:8px">
-            <span class="card-title">Executive Thesis</span>
-            <span class="tag" style="color:{color}">{stance}</span>
-            <small style="color:{valuation_badge['color']}">{valuation_badge['label']}</small>
-            <small style="color:{THEME['muted']}">{thesis['conviction_label']}</small>
-          </div>
-          <p style="margin:0">{text}</p>
-          <div style="margin-top:8px;color:{THEME['muted']};font-size:12px;line-height:16px">
-            {badge}Model-based research view derived from app metrics · Not personalized investment advice
-          </div>
-        </div>""")
+    # The verdict card already carries the stance, conviction and valuation. The footer carries the disclaimer.
+    note = f'<small style="color:{THEME["muted"]}">{badge.removesuffix(" · ")}</small>' if badge else ""
+    card.html(f'<div class="report-summary"><p>{text}</p>{note}</div>')
 
 
 def verdict_card(data):
@@ -1173,14 +1205,13 @@ def verdict_card(data):
 
     view, card = thesis_stance(data), scorecard(data)
     quote, upside = card["quote"], view["upside"]
-    gap = THEME["muted"] if upside is None else classify_valuation(upside)["color"]
     stance = {"BUY": THEME["emerald"], "SELL": THEME["rose"]}.get(view["stance"], THEME["text"])
     fair = quote["Estimated Fair Value"]
     cells = [
         ("Stance", view["stance"], stance, f'<small class="ei-range">{escape(view["conviction_label"])}</small>'),
-        ("Estimated fair value", fair, THEME["muted" if fair == "N/A" else "gold"], ""),
-        ("Upside" if upside is None or upside >= 0 else "Downside", quote["Fair Value Upside"], gap,
-         f'<small class="ei-range">{escape(quote["Verdict"])}</small>'),
+        ("Estimated fair value", fair, THEME["muted" if fair == "N/A" else "text"], ""),
+        ("Upside" if upside is None or upside >= 0 else "Downside", quote["Fair Value Upside"], valuation_color(upside),
+         "" if upside is None else f'<span class="tag">{escape(quote["Verdict"])}</span>'),
         ("Current share price", quote["Current Share Price"], THEME["text"], share_price_context(data)),
     ]
     grid = "".join(f'<div><small>{label}</small><strong style="--tone:{tone}">{escape(value)}</strong>{note}</div>'
@@ -1188,8 +1219,7 @@ def verdict_card(data):
     why = _sentences(build_executive_thesis(data, {})["thesis_text"])[0]
     return f"""
     <section class="ei-card" aria-label="Verdict and valuation">
-      <div class="ei-head"><strong role="heading" aria-level="3">Verdict &amp; valuation</strong></div>
-      <div class="ei-grid ei-quote">{grid}</div>{value_rule_html(data)}
+      <div class="ei-grid ei-quote">{grid}</div>{value_rule_html(data, amounts=False)}
       <p class="ei-why">{escape(why)}</p>
     </section>"""
 
@@ -1197,10 +1227,8 @@ def verdict_card(data):
 def quality_card(data):
     """Pillar 2: the takeaway above the compact ratio strip."""
     headline, sentence = business_quality(data)
-    tone = THEME[{"Strong": "emerald", "Weak": "rose"}.get(headline.split()[0], "text")]
-    st.html(f"""<section class="ownership-summary">
-        <small style="color:{THEME['muted']}">Business quality</small>
-        <strong class="pillar-title" style="color:{tone}">{escape(headline)}</strong>
+    st.html(f"""<section class="ownership-summary" aria-label="Business quality">
+        <strong class="pillar-title" role="heading" aria-level="3">{escape(headline)}</strong>
         {escape(sentence)}</section>""")
     core_ratios(data, next(iter(data["financials"]), {}))
 
@@ -1236,8 +1264,8 @@ def quote_bar(data, details=(), *, repeats=False, slot=st):
     price, upside, verdict = (quote[key] for key in ("Current Share Price", "Fair Value Upside", "Verdict"))
     figures = "" if price == "N/A" else f"<b>{escape(price)}</b>"
     if upside != "N/A":
-        color = classify_valuation(number(data["canonical_metrics"].get("upside")))["color"]
-        figures += f'<b style="--tone:{color}">{escape(upside)}</b><span class="tag" style="--tone:{color}">{escape(verdict)}</span>'
+        color = valuation_color(data["canonical_metrics"].get("upside"))
+        figures += f'<b style="--tone:{color}">{escape(upside)}</b><span class="tag">{escape(verdict)}</span>'
         if card["stance_label"]:
             figures += f'<span class="tag" title="{escape(card["stance_label"])}">{escape(card["stance"])}</span>'
     if data.get("quote_source") == "finnhub":
@@ -1258,8 +1286,11 @@ def quote_bar(data, details=(), *, repeats=False, slot=st):
         </div>""")
 
 
-def value_rule_html(data, label="Estimated fair value"):
-    """Today's price and fair value on the 52-week range, or nothing without a usable range."""
+def value_rule_html(data, label="Estimated fair value", *, amounts=True):
+    """Today's price and fair value on the 52-week range, or nothing without a usable range.
+
+    Clear amounts when the same figures sit directly above, so the key only names the markers.
+    """
     rule = fair_value_rule(data)
     if rule is None:
         return ""
@@ -1275,8 +1306,9 @@ def value_rule_html(data, label="Estimated fair value"):
         amount = starter_price(mark["value"], currency)
         note = f" · {mark['note']}" if mark["note"] else ""
         left = f"calc({100 * mark['position']:.2f}% + {12 * mark['side']}px)"
+        shown = f" <b>{escape(amount)}</b>" if amounts else ""
         keys += (f'<span class="{"rule-gold" if key == "fair" else ""}"><i class="rule-{key}"></i>'
-                 f'{escape(name)} <b>{escape(amount)}</b>{note}</span>')
+                 f'{escape(name)}{shown}{note}</span>')
         marks += f'<i class="rule-{key}" style="left:{left}"></i>'
         spoken.append(f"{name} {amount}" + (f", {mark['note']}" if mark["note"] else ""))
     return f"""
@@ -1287,7 +1319,8 @@ def value_rule_html(data, label="Estimated fair value"):
       </div>"""
 
 
-def scorecard_html(data):
+def scorecard_html(data, *, quote=True):
+    """Grades and how they are worked out. Clear quote when the verdict card already shows the price figures."""
     card = scorecard(data)
     palette = {"Positive": THEME["emerald"], "Weak": THEME["rose"]}
 
@@ -1300,16 +1333,24 @@ def scorecard_html(data):
     risk_color = {"Low": THEME["emerald"], "High": THEME["rose"]}.get(risk, THEME["text"])
     factors = "".join(f'<div><small>{name}</small>{grade_badge(grade)}</div>'
                       for name, grade in factor_columns(card))
-    upside = number((data.get("canonical_metrics") or {}).get("upside"))
-    verdict = THEME["muted"] if upside is None else classify_valuation(upside)["color"]
-    tones = {"Current Share Price": THEME["text"], "Estimated Fair Value": THEME["gold"]}
+    verdict = valuation_color((data.get("canonical_metrics") or {}).get("upside"))
+    tones = {"Current Share Price": THEME["text"], "Estimated Fair Value": THEME["text"]}
     if card["quote"]["Estimated Fair Value"] == "N/A":
         tones["Estimated Fair Value"] = THEME["muted"]
     context = {"Current Share Price": share_price_context(data)}
     if card["stance_label"]:
         context["Verdict"] = f'<small class="ei-range">{escape(card["stance_label"])}</small>'
-    quote = "".join(f'<div><small>{label}</small><strong style="--tone:{tones.get(label, verdict)}">{escape(value)}</strong>'
-                    f'{context.get(label, "")}</div>' for label, value in card["quote"].items())
+    figures = "".join(f'<div><small>{label}</small><strong style="--tone:{tones.get(label, verdict)}">{escape(value)}</strong>'
+                      f'{context.get(label, "")}</div>' for label, value in card["quote"].items())
+    head = f"""
+      <div class="ei-head"><strong>Executive scorecard</strong>
+        <div>Composite {grade_badge(card['composite'])}</div>
+        <div>Price risk <b style="--tone:{risk_color}">{risk}</b></div>
+      </div>
+      <div class="ei-grid ei-quote">{figures}</div>{value_rule_html(data)}"""
+    if not quote:
+        head = ""
+        factors += f'<div><small>Price risk</small><b style="color:{risk_color}">{risk}</b></div>'
     rows = ""
     for factor, label, observed, thresholds in card["details"]:
         unit = "" if label == "Negative beta" else "%"
@@ -1317,12 +1358,8 @@ def scorecard_html(data):
         limits = "".join(f"<td>{n}{unit}</td>" for n in thresholds)
         rows += f"<tr><td>{factor} · {label}</td><td>{reading}</td>{limits}</tr>"
     return f"""
-    <section class="ei-card" aria-label="Executive Scorecard">
-      <div class="ei-head"><strong>Executive scorecard</strong>
-        <div>Composite {grade_badge(card['composite'])}</div>
-        <div>Price risk <b style="--tone:{risk_color}">{risk}</b></div>
-      </div>
-      <div class="ei-grid ei-quote">{quote}</div>{value_rule_html(data)}<div class="ei-grid ei-factors">{factors}</div>
+    <section class="ei-card" aria-label="Executive Scorecard">{head}
+      <div class="ei-grid ei-factors">{factors}</div>
       <details><summary>How grades and price risk are calculated</summary>
         {NOTE} We score F, D, C, B and A from 0 to 4 and round each average to the nearest grade, with ties up.
         The table shows minimums for each grade. Below D earns F. Stability reverses beta so lower beta scores higher.
@@ -1346,10 +1383,12 @@ def executive(data, report, analyst, fii_summary=None):
     ticker = data["ticker"]
     quote_bar(data, (data.get("sector"), label), repeats=True)
 
-    st.html(verdict_card(data))
-    toolbar = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center")
-    quality_card(data)
-    matrix = st.container(gap="small")
+    with st.container(key="overview_verdict", gap="small"):
+        st.html(verdict_card(data))
+        toolbar = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center")
+    with st.container(key="pillar_quality", gap="small"):
+        quality_card(data)
+    matrix = st.container(key="pillar_matrix", gap="small")
     with matrix, st.spinner("Reading recent news and filings…"):
         scan, peers = st.session_state.get(f"annual_scan_{ticker}"), rival_scorecard(data)
         funds = fii_summary if fii_summary is not None else cached_fii(ticker, data.get("shares_outstanding"))
@@ -1364,7 +1403,8 @@ def executive(data, report, analyst, fii_summary=None):
     with matrix:
         case_cards(swot)
         signal_note(data["business_signals"])
-    smart_money_card(insider, with_ownership(funds, data))
+    with st.container(key="pillar_money", gap="small"):
+        smart_money_card(insider, with_ownership(funds, data))
 
     with toolbar:
         research_status(data, scan or {}, peers)
@@ -1378,17 +1418,22 @@ def executive(data, report, analyst, fii_summary=None):
                 mime="application/pdf", width="content", on_click="ignore",
             )
 
-    st.html('<div class="module-heading">Details behind the verdict</div>')
-    with st.expander("Executive thesis"):
-        executive_thesis(data, swot)
-    with st.expander(module_label("Scorecard and fair value workings", f"Composite {scorecard(data)['composite']}")):
-        st.html(scorecard_html(data))
-        valuation_popovers(valuation, data.get("currency"), metrics["stance_label"])
-        if (capex := capex_intensity(data)) and capex["heavy"]:
-            st.caption(f"Heavy CapEx: {capex['share']:.0%} of operating cash flow goes to investment. "
-                       "See Valuation & Peers.")
-    with st.expander("Financial health and cash flow"):
-        health_cards(data, report, analyst)
+    with st.container(key="pillar_details", gap="small"):
+        st.html('<h3 class="module-heading">Details behind the verdict</h3>')
+        with st.expander("Executive thesis and my note"):
+            executive_thesis(data, swot)
+            thesis_note(ticker)
+        with st.expander(module_label("Scorecard and fair value workings", f"Composite {scorecard(data)['composite']}")):
+            st.html(scorecard_html(data, quote=False))
+            valuation_popovers(valuation, data.get("currency"), metrics["stance_label"])
+        with st.expander("Financial health and cash flow"):
+            health_cards(data, report, analyst)
+            health_groups(data["forensics"])
+        if analyst:
+            with st.expander("Price chart and forensic scorecard"):
+                forensic_view(data, analyst)
+                st.write(report["summary"])
+                st.write(report["timing"])
 
     summary = business_overview(data.get("business_summary") or data.get("business_profile"))
     if len(summary) > 360:
@@ -1406,8 +1451,8 @@ def signal_note(signals):
     """Say where the qualitative points come from and which words are ours."""
     if signals["points"]:
         badge = ai_badge(signals["source"], "Selected by Gemini")
-        st.html(f'<small style="color:{THEME["muted"]}">{badge}Points ending in “Watch…” quote recent headlines, the latest '
-                'earnings release or scanned filings. The “Watch” notes are ours.</small>')
+        st.html(f'<small style="color:{THEME["muted"]}">{badge}Points ending in “Watch…” quote news or '
+                'filings. The “Watch” notes are ours.</small>')
 
 
 def health_cards(data, report, analyst):
@@ -1423,22 +1468,19 @@ def health_cards(data, report, analyst):
                 col.metric(label, fmt(value, suffix, decimals), help=help_text)
     health = f"{f['piotroski_passed']} / {f['piotroski_assessed']}" if f["piotroski_assessed"] else "N/A"
     if analyst:
-        health_tag = cash_tag = None
+        health_tag = None
         kpis = st.container(horizontal=True, gap="small")
     else:
-        health_tag, cash_tag, _ = kpi_statuses(f, valuation["upside"])
+        health_tag = kpi_statuses(f, valuation["upside"])[0]
         kpis = st.container(key="plain_kpis", horizontal=True, gap="small")
     a = kpis.container(key=f"tone_{health_tone}_health", gap="small")
     a.metric("Financial Health", health,
              delta=health_tag, delta_color="off")
     strength = f["accrual_flag"] or "N/A"
-    if strength == "Negative FCF":
-        cash_tag = "Spending exceeds cash earned"
     if not analyst and strength == "Accrual-heavy":
         strength = "Cash trails profit"
     b = kpis.container(key=f"tone_{cash_tone}_cash", gap="small")
-    b.metric("Cash Flow Strength", cash_label(strength),
-             delta=cash_tag, delta_color="off")
+    b.metric("Cash Flow Strength", cash_label(strength))
     kpi_popovers((a, b), f, metrics, valuation, strength, data.get("currency"))
 
 
@@ -1746,10 +1788,12 @@ def core_ratios(data, row):
         display = format_peer_ratio(value, label)
         lines = [escape(line) for line in ratio_tooltip(label, value)]
         tip = " ".join(lines)
-        content = lines[0] + (f"<small>{lines[1]}</small>" if len(lines) > 1 else "")
+        if label == "ROE":
+            tip, lines = tip + " Uses the last 12 months.", [*lines, "Uses the last 12 months."]
+        content = lines[0] + "".join(f"<small>{line}</small>" for line in lines[1:])
         cells.append(f'<div>{label} <span class="ratio-help" tabindex="0" aria-label="{tip}">?'
                      f'<span role="tooltip">{content}</span></span><b style="color:{color}">{display}</b></div>')
-    st.markdown("**Core Ratios** · " + fiscal(row) + " · Trailing ROE · Forward P/E")
+    st.markdown("**Core ratios** · " + fiscal(row))
     st.html('<div class="ratio-strip">' + "".join(cells) + '</div>')
 
 
@@ -1877,10 +1921,8 @@ def news_table(rows):
 
 
 def latest_news(ticker, rows):
-    with st.container(key="panel_news", border=True, gap="small"):
-        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
-            st.html('<h2 class="news-title">Latest News &amp; Catalysts</h2>', width="content")
-            summarize = st.button("Summarize Key Takeaways", icon=":material/auto_awesome:", disabled=not rows)
+    with st.container(key="overview_news", gap="small"):
+        summarize = st.button("Summarize key takeaways", icon=":material/auto_awesome:", disabled=not rows)
         if not rows:
             st.caption("No recent headlines available.")
             return
@@ -1912,7 +1954,7 @@ def news_takeaways(ticker, rows, summarize):
           <strong>Overall News Tone</strong>
           <span class="tag" style="color:{color};margin-left:8px">{tone}</span>
           <ul style="padding-left:16px;margin:12px 0">{items}</ul>
-          <small style="color:{THEME['muted']}">{ai_badge(result.get("source"))}{coverage} · Not investment advice</small>
+          <small style="color:{THEME['muted']}">{ai_badge(result.get("source"))}{coverage}</small>
         </div>""")
 
 
@@ -1920,19 +1962,11 @@ def business_modules(data, report, details, analyst):
     signal = report["street_vs_insider"]
     target = number(signal.get("mean_target"))
     average = f'Avg {starter_price(target, data.get("currency"))}' if target and target > 0 else None
-    score = number(data["forensics"].get("piotroski_score"))
-    health = f"Piotroski {score:g}/{data['forensics']['piotroski_assessed']}" if score is not None else None
-    st.html('<div class="module-heading">Company background and analyst targets</div>')
-    with st.container(key="module_grid"):
-        left, right = st.columns(2, gap="medium")
-        with left:
-            with st.expander(module_label("Company Overview", data.get("sector"))):
-                st.html(details)
-            with st.expander(module_label("Wall Street Price Targets", average)):
-                _street_cards(data, signal, analyst)
-        with right:
-            with st.expander(module_label("Business Model & Financial Health", health)):
-                business_health(data, report)
+    with st.expander(module_label("Wall Street targets and insider activity", average)):
+        _street_cards(data, signal, analyst)
+    with st.expander("Company overview and growth outlook"):
+        st.html(details)
+        business_model(report)
 
 
 def financials(data):
@@ -1955,25 +1989,28 @@ def sales_and_ratios(data, report, analyst, fii_summary):
         ownership(data, report)
 
 
-def business_health(data, report):
+def business_model(report):
     insights = report["qualitative_story"]
     model = insights["business_model"]
     future = insights["future_opportunities"]
-    with st.container(border=True, key="panel_business"):
-        st.subheader("How This Business Makes Money")
-        st.markdown(_currency_text(f"**{model['headline']}**"))
+    earns, growth = st.columns(2, gap="medium")
+    with earns:
+        st.markdown("**How it makes money**")
+        st.markdown(_currency_text(model["headline"]))
         for label, key in [("What customers pay for", "revenue_engine"), ("Staying power", "competitive_moat")]:
             st.markdown(_currency_text(f"- **{label}** — {model[key]}"))
-    with st.container(border=True, key="panel_model"):
-        st.subheader("Future Opportunities & Growth Catalysts")
+    with growth:
+        st.markdown("**What could drive growth**")
         for item in future["items"]:
             st.markdown(_currency_text(f"- **{item['title']}** — {item['detail']}"))
-        st.markdown(_currency_text(f"**Watch for** — {future['key_watchout']}"))
+        st.markdown(_currency_text(f"- **Watch for** — {future['key_watchout']}"))
 
-    f = data["forensics"]
-    checks = list(f["piotroski_criteria"].values())
-    pills = []
-    for title, group in (("Profitability", checks[:4]), ("Cash & Debt", checks[4:7]),
+
+def health_groups(facts):
+    """How the financial health tests split by topic, as one plain line."""
+    checks = list(facts["piotroski_criteria"].values())
+    groups = []
+    for title, group in (("Profitability", checks[:4]), ("Cash and debt", checks[4:7]),
                          ("Efficiency", checks[7:])):
         passed = group.count(True)
         if None in group:
@@ -1984,8 +2021,8 @@ def business_health(data, report):
             status, color = "Mixed", THEME["text"]
         else:
             status, color = "Weak", THEME["rose"]
-        pills.append(f'<span class="tag" style="color:{color}">{title} · {status}</span>')
-    st.html('<div style="display:flex;flex-wrap:wrap;gap:8px">' + "".join(pills) + '</div>')
+        groups.append(f'<span>{title} <b style="color:{color}">{status}</b></span>')
+    st.html(f'<div class="health-groups">{"".join(groups)}</div>')
 
 
 def price_chart(data):
@@ -1997,25 +2034,21 @@ def price_chart(data):
         for key, color, dash in (("Close", THEME["text"], "solid"), ("SMA 50", THEME["steel"], "solid"),
                                  ("SMA 200", THEME["steel"], "dash")):
             fig.add_scatter(x=prices.index, y=prices[key], name=key, mode="lines", line=dict(color=color, dash=dash))
-        chart(fig, "1-Year Adjusted Price & SMA 50 / SMA 200", data["currency"])
+        chart(fig, "1-year adjusted price, SMA 50 and SMA 200", data["currency"], title_size=14)
 
 
-def valuation(data, analyst):
+def forensic_view(data, analyst):
     price_chart(data)
-    st.subheader("Forensic Scorecard")
     f = data["forensics"]
     latest = data["financials"][0] if data["financials"] else {}
     st.caption(" · ".join([
         f"Market cap {fmt(data['market_cap'], decimals=0)} {data['currency'] or ''}".strip(),
-        f"Trailing P/E {fmt(data['trailing_pe'], '×')}", f"Forward P/E {fmt(data['forward_pe'], '×')}",
-        f"EV/EBITDA {fmt(data['ev_ebitda'], '×')}", f"RSI 14 {fmt(data['price_action']['rsi14'], decimals=1)}",
+        f"RSI 14 {fmt(data['price_action']['rsi14'], decimals=1)}",
         f"52-week drawdown {fmt(data['price_action']['drawdown_pct'], '%', 1)}",
     ]))
     zone = f["altman_zone"]
     altman = zone if zone == "N/A (Sector Excluded)" else fmt(f["altman_z"])
     values = [
-        ("Piotroski F-Score", fmt(f["piotroski_score"], f" / {f['piotroski_assessed']}", 0), f"{f['piotroski_assessed']} tests assessed",
-         "Counts financial health checks passed.", "Sum of nine binary financial tests."),
         ("Altman Z-Score", altman, None if altman == zone else zone or "Unavailable",
          "Estimates financial distress risk for eligible companies.",
          "Z = 1.2 × working capital/assets + 1.4 × retained earnings/assets + 3.3 × EBIT/assets "
@@ -2030,10 +2063,10 @@ def valuation(data, analyst):
          "Shows how much of each revenue dollar goes to research and development.",
          "Research and development expense ÷ revenue × 100."),
     ]
-    health_tone, cash_tone, zone_tone = quality_tones(f)
-    tones = {"Piotroski F-Score": health_tone, "Altman Z-Score": zone_tone, "Accrual quality": cash_tone}
-    for offset in (0, 3):
-        for card, (label, value, detail, beginner_help, analyst_help) in zip(st.columns(3), values[offset:offset + 3]):
+    _, cash_tone, zone_tone = quality_tones(f)
+    tones = {"Altman Z-Score": zone_tone, "Accrual quality": cash_tone}
+    with st.container(key="forensic_metrics"):
+        for card, (label, value, detail, beginner_help, analyst_help) in zip(st.columns(len(values)), values):
             if label in tones:
                 card = card.container(key=f"tone_{tones[label]}_detail_{label.split()[0]}")
             with card:
@@ -2043,42 +2076,32 @@ def valuation(data, analyst):
 
 
 def _street_cards(data, signal, analyst):
-    st.subheader("Wall Street Consensus vs. Insider Action")
-    with st.container(border=True, key="panel_alignment"):
-        signal_badge(signal["alignment_badge"])
-        st.markdown(_currency_text(signal["takeaway"]))
-    st.caption("Trades and rating changes cover the last 180 days. Price targets reflect the latest available estimates.")
-    with st.container(border=True, key="panel_street"):
-        st.markdown("**What Wall Street Analysts Say**")
+    st.markdown(_currency_text(signal["takeaway"]))
+    street, insider = st.columns(2, gap="medium")
+    with street:
         upside = signal["upside_pct"]
-        change = None if upside is None else f"{signed_percent(upside)} vs. current price"
         st.metric("Average price target", compact(signal["mean_target"], True))
-        if change:
-            color = classify_valuation(upside)["color"]
-            st.html(f'<small style="color:{color}">{change}</small>')
         low, high = signal["target_range"]
-        st.markdown(_currency_text(f"**Target range** · {compact(low, True)} to {compact(high, True)}"))
-        st.markdown(f"**Analysts covering the stock** · {fmt(signal['analyst_count'], decimals=0)}")
         revisions = (f"{signal['upgrade_count']} upgrades · {signal['downgrade_count']} downgrades"
-                     if signal["ratings_available"] else "No recent ratings reported")
-        st.markdown(f"**Rating changes** · {revisions}")
-    with st.container(border=True, key="panel_insider"):
-        st.markdown("**What Company Insiders Are Doing**")
+                     if signal["ratings_available"] else "None reported")
+        kpi_rows([("Target vs. current price", "N/A" if upside is None else signed_percent(upside)),
+                  ("Target range", f"{compact(low, True)} to {compact(high, True)}"),
+                  ("Analysts covering the stock", fmt(signal["analyst_count"], decimals=0)),
+                  ("Rating changes", revisions)])
+    with insider:
         net = signal["net_open_market_value"]
-        label = "Net open-market buying" if net and net > 0 else "Net open-market selling" if net else "Net open-market activity"
+        label = "Net insider buying" if net and net > 0 else "Net insider selling" if net else "Net insider activity"
         st.metric(label, fmt_signed_currency(net) if net is not None and signal["buy_count"] + signal["sell_count"] else "—")
-        st.markdown(f"**Named insiders** · {signal['buyer_count']} buyers · {signal['seller_count']} sellers")
-        st.markdown(_currency_text(
-            f"**Open-market buys** · {signal['buy_count']} ({compact(signal['buy_value'], True)})  \n"
-            f"**Open-market sales** · {signal['sell_count']} ({compact(signal['sell_value'], True)})  \n"
-            f"**Routine grants, exercises, conversions and tax withholding** · {signal['routine_count']}"))
+        kpi_rows([("Named insiders", f"{signal['buyer_count']} buyers · {signal['seller_count']} sellers"),
+                  ("Open-market buys", f"{signal['buy_count']} ({compact(signal['buy_value'], True)})"),
+                  ("Open-market sales", f"{signal['sell_count']} ({compact(signal['sell_value'], True)})"),
+                  ("Grants, exercises, conversions and tax withholding", str(signal["routine_count"]))])
         st.markdown(_currency_text(f"**Trade spotlight** · {signal['top_move']}"))
-    st.caption("Executives often sell for taxes or under scheduled 10b5-1 plans. Open-market purchases can be a stronger sign of confidence.")
-    with st.container():
-        st.markdown("**Analyst Rating Revisions**")
-        median = (data.get("analyst_targets") or {}).get("median")
-        st.caption(_currency_text(f"Median target · {compact(median, True)} · Quote currency {data.get('currency') or 'unknown'}"))
-        table(recent_activity(data, "ratings"), "No recent analyst revisions available.")
+    median = (data.get("analyst_targets") or {}).get("median")
+    st.markdown("**Analyst rating revisions**")
+    table(recent_activity(data, "ratings"), "No recent analyst revisions available.")
+    st.caption(_currency_text(f"Trades and rating changes cover the last 180 days. Median target {compact(median, True)} "
+                              f"in {data.get('currency') or 'an unknown currency'}."))
 
 
 def rival_table(rows, columns, winners):
@@ -2856,20 +2879,18 @@ def save_note(symbol, text):
 
 
 def thesis_note(symbol):
-    note = st.session_state.get("thesis_notes", {}).get(symbol, "")
     key = f"note_{symbol}"
-    st.session_state.setdefault(key, note)
-    with st.expander("My thesis note · This session only" + ("  ●" if note else "")):
-        with st.form(f"thesis_{symbol}", border=False):
-            text = st.text_area(f"My thesis on {symbol}", key=key, max_chars=800, height=105,
-                                placeholder="What would change my view?", label_visibility="collapsed")
-            with st.container(horizontal=True, vertical_alignment="center"):
-                if st.form_submit_button("Save note"):
-                    save_note(symbol, text)
-                    st.session_state["saved_note"] = symbol
-                    st.rerun()
-                if st.session_state.pop("saved_note", None) == symbol:
-                    st.html('<span class="saved-note">✓ Saved for this session</span>')
+    st.session_state.setdefault(key, st.session_state.get("thesis_notes", {}).get(symbol, ""))
+    with st.form(f"thesis_{symbol}", border=False):
+        text = st.text_area("My note · This session only", key=key, max_chars=800, height=105,
+                            placeholder="What would change my view?")
+        with st.container(horizontal=True, vertical_alignment="center"):
+            if st.form_submit_button("Save note"):
+                save_note(symbol, text)
+                st.session_state["saved_note"] = symbol
+                st.rerun()
+            if st.session_state.pop("saved_note", None) == symbol:
+                st.html('<span class="saved-note">✓ Saved for this session</span>')
 
 
 def recent_trail(active):
@@ -2897,7 +2918,7 @@ def signal_strip(cards):
     if not cards:
         return
     with st.container(key="signals", gap="small"):
-        st.html('<div class="signal-title">Worth Noticing</div>')
+        st.html('<div class="signal-title">Worth noticing</div>')
         for col, card in zip(st.columns(len(cards), gap="small"), cards):
             target = card["target_tab"]
             with col.container(key=f"signal_{card['tone']}_{target}", gap=None):
@@ -2912,13 +2933,10 @@ def signal_strip(cards):
 def research_status(data, scan, peers):
     rows, columns, _ = peers
     ranked = sum(any(valid_peer_value(row.get(key), key) for key in columns) for row in rows[1:])
-    stamp = data.get("fetched_at")
     quote = (number(data.get("price")) or 0) > 0
     statements = bool(data.get("financials"))
     available = quote and statements
     state = "Data loaded" if available else "Partial data" if quote or statements else "Data unavailable"
-    if stamp:
-        state += f" · {stamp}"
     filings = scan.get("filings") or []
     form = filings[0].get("form", "10-K") if filings else "10-K"
     if not scan:
@@ -2981,8 +2999,9 @@ def main():
         )
         st.session_state["last_section"] = section
         icon, subtitle = sections[section]
-        with st.container(key=f"section_heading_{icon}"):
-            st.markdown(f"**{section}** {subtitle}")
+        if section != "Overview":  # The company name opens this page, and the tab already names it.
+            with st.container(key=f"section_heading_{icon}"):
+                st.markdown(f"**{section}** {subtitle}")
     # Clear the prior section before a slow provider can leave stale cards under the new title.
     body = st.empty()
     with body.container(key=f"section_body_{icon}", gap="small"):
@@ -2994,9 +3013,10 @@ ISSUES_URL = "https://github.com/adarshfromearth/equityinsight-ai/issues"
 
 def page_footer(data):
     """Sources, disclaimer and contact. Every page that ends early must call this too."""
-    for line in disclosures(data):
-        st.caption(line)
-    st.caption(f"Questions or problems? [Open an issue on GitHub]({ISSUES_URL}).")
+    with st.container(key="page_footer", gap="small"):
+        for line in disclosures(data):
+            st.caption(line)
+        st.caption(f"Questions or problems? [Open an issue on GitHub]({ISSUES_URL}).")
 
 
 def render_section(section, symbol, analyst, qp_from):
@@ -3075,19 +3095,15 @@ def render_section(section, symbol, analyst, qp_from):
                   (data.get("sector"), "Your custom estimate" if custom else ""), slot=slot)
     if section == "Overview":
         details = executive(data, report, analyst, fii_summary)
-        with st.expander(module_label("Latest news and catalysts", f"{len(data['news'])} headlines" if data["news"] else None)):
-            latest_news(symbol, data["news"])
-        with st.expander("Key drivers and signals"):
-            render_top_drivers(data)
-            signal_strip(build_proactive_signals(data["canonical_metrics"], fii_summary,
-                                                 cached_insider_filings(symbol, date.today()), result))
-        if analyst:
-            with st.expander("Price chart and forensic scorecard"):
-                valuation(data, analyst)
-                st.write(report["summary"])
-                st.write(report["timing"])
-        thesis_note(symbol)
-        business_modules(data, report, details, analyst)
+        with st.container(key="pillar_context", gap="small"):
+            st.html('<h3 class="module-heading">News, targets and background</h3>')
+            with st.expander(module_label("Latest news and catalysts", f"{len(data['news'])} headlines" if data["news"] else None)):
+                latest_news(symbol, data["news"])
+            with st.expander("Key drivers and signals"):
+                render_top_drivers(data)
+                signal_strip(build_proactive_signals(data["canonical_metrics"], fii_summary,
+                                                     cached_insider_filings(symbol, date.today()), result))
+            business_modules(data, report, details, analyst)
     elif section == "Financials":
         financials(data)
     elif section == "Valuation & Peers":
