@@ -214,7 +214,8 @@ class LayoutTests(unittest.TestCase):
                     app.session_state["ownership_reports"] = choice
                 app.run()
                 # These open with the company name instead of a section heading.
-                opening = {"Financials": "Revenue and profit", "Valuation & Peers": "Peer snapshot"}.get(section)
+                opening = {"Financials": "Revenue and profit", "Valuation & Peers": "Peer snapshot",
+                           "Filings & Earnings": "Latest earnings"}.get(section)
                 if opening:
                     self.assertIn(opening, "".join(str(block.proto) for block in app.get("html")))
                 else:

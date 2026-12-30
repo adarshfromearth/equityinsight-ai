@@ -1558,7 +1558,7 @@ def check_sections(data):
             app.session_state["research_section"] = section  # Opening a ticker always starts on Overview.
             app.run()
             opening = {"Overview": "Verdict and valuation", "Financials": "Revenue and profit",
-                       "Valuation & Peers": "Peer snapshot"}.get(section)
+                       "Valuation & Peers": "Peer snapshot", "Filings & Earnings": "Latest earnings"}.get(section)
             if opening:  # These open with the company name instead of a section heading.
                 assert any(opening in str(block.proto) for block in app.get("html")), section
             else:
@@ -2243,9 +2243,9 @@ def test_dcf_source_wording():
 
 def test_risk_heading():
     release = dict(source_label="Official SEC Earnings Release", has_qa=False)
-    assert ui.risk_heading(release) == "Key Risks from Release"
-    assert ui.risk_heading(dict(release, source_label=ui.earnings.TRANSCRIPT)) == "Key Risks from Transcript"
-    assert ui.risk_heading(dict(source_label=ui.earnings.TRANSCRIPT, has_qa=True)) == "Risks & Analyst Pushback"
+    assert ui.risk_heading(release) == "Key risks from release"
+    assert ui.risk_heading(dict(release, source_label=ui.earnings.TRANSCRIPT)) == "Key risks from transcript"
+    assert ui.risk_heading(dict(source_label=ui.earnings.TRANSCRIPT, has_qa=True)) == "Risks and analyst pushback"
 
 
 def test_walkthrough():

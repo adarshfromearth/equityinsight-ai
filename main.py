@@ -114,13 +114,13 @@ STYLE = Template("""
 .stApp button:focus-visible {outline:2px solid var(--action)!important;outline-offset:2px}
 
 /* Cards */
-.thesis,.report-summary,.ownership-summary,.sales-card,.management-summary,
+.thesis,.report-summary,.ownership-summary,.sales-card,
 [data-testid="stMetric"],
-.stApp [class*="st-key-panel_"],.stApp [data-testid="stExpander"] > details {
+.stApp [data-testid="stExpander"] > details {
  background:var(--card);border:var(--hairline);border-radius:12px}
-.thesis,.report-summary,.ownership-summary,.management-summary {
+.thesis,.report-summary,.ownership-summary {
  padding:16px 20px;font-size:16px;line-height:24px;overflow-wrap:anywhere}
-.report-summary small,.ownership-summary small,.management-summary small,.thesis small {font-size:12px;line-height:16px}
+.report-summary small,.ownership-summary small,.thesis small {font-size:12px;line-height:16px}
 .stApp :is([data-testid="stMetric"],.ei-card,.ratio-strip) {transition:border-color 180ms ease}
 .stApp :is([data-testid="stMetric"],.ei-card,.ratio-strip):hover {
  border-color:var(--line_strong)}
@@ -128,24 +128,32 @@ STYLE = Template("""
 .tag {display:inline-block;border-radius:4px;padding:0 8px;font-size:12px;line-height:20px;font-weight:500;
  white-space:nowrap;background:var(--card_hover)}
 
-.earnings-dates {display:flex;flex-wrap:wrap;gap:16px 48px;padding:12px 0;border-block:var(--hairline);
- font-size:14px;color:var(--muted)}
-.earnings-dates b {display:block;margin-top:4px;color:var(--text);font-size:16px}
-.earnings-pill {display:inline-block;color:var(--accent);font-size:12px;line-height:20px;font-weight:500;border-radius:4px;
- padding:0 8px;background:var(--card_hover)}
-.management-summary h4 {margin:16px 0 4px;padding:0}
-.management-summary p,.management-summary li {font-size:14px;line-height:20px;margin:8px 0}
-.management-summary small,.management-summary small a {color:var(--muted)}
-.scan-strip,.brief-card>div {display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
-.scan-strip {font-size:14px;line-height:20px}
-.scan-strip a {color:var(--text);white-space:nowrap;text-decoration:underline;text-underline-offset:3px}
-.brief-heading {font-size:16px;font-weight:600;margin-bottom:8px}
-.brief-card,.risk-box {border:var(--hairline);border-radius:8px;font-size:14px;line-height:20px;margin-bottom:8px}
-.brief-card {padding:12px 16px;color:var(--muted)}
-.brief-card>div {justify-content:space-between;color:var(--text);margin-bottom:4px}
-.risk-grid {display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:16px}
-.risk-box {padding:16px;overflow-wrap:anywhere}
-@media(max-width:600px){.risk-box .risk-grid {grid-auto-flow:row;gap:8px}.risk-box {padding:12px}}
+.earnings-dates {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px 24px;font-size:14px;line-height:20px}
+.earnings-dates small {display:block;margin-bottom:4px;color:var(--muted)}
+.earnings-dates strong {font-size:20px;line-height:28px;font-weight:600}
+.earnings-summary {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;border-top:var(--hairline);padding-top:16px}
+.earnings-summary>small {grid-column:1/-1}
+.earnings-summary :is(p,ul) {margin:0}
+.earnings-summary ul {padding-left:16px}
+.earnings-summary li {margin:0}
+.earnings-summary li+li {margin-top:4px}
+.earnings-dates b {margin-left:4px}
+.earnings-summary>small,.earnings-summary>small a,.filing-links,.filing-links a {color:var(--muted)}
+.stApp :is(.earnings-summary,.brief-column,.risk-box) h4 {margin:0 0 4px;padding:0;font-size:14px;line-height:20px;font-weight:600}
+:is(.earnings-summary,.brief-card,.risk-box,.earnings-dates) small,.filing-links {font-size:12px;line-height:16px}
+.filing-takeaway {margin-bottom:4px;font-size:14px;line-height:20px}
+.filing-links a {white-space:nowrap}
+.brief-card {padding:12px 0;font-size:14px;line-height:20px}
+.brief-card+.brief-card,.risk-box+.risk-box {border-top:var(--hairline)}
+.brief-card small {display:block;color:var(--muted)}
+.brief-card p {margin:4px 0 0}
+.risk-box {padding:16px 0;font-size:14px;line-height:20px;overflow-wrap:anywhere}
+.risk-box:first-child {padding-top:0}
+.risk-box small {display:block;margin-bottom:4px;color:var(--muted)}
+.risk-grid {display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:24px}
+@media(max-width:767px){.earnings-dates,.earnings-summary {grid-template-columns:minmax(0,1fr);gap:16px}
+.risk-grid {grid-auto-flow:row;gap:16px}
+.st-key-pillar_filing_changes [data-testid="stHorizontalBlock"] {gap:16px}}
 
 /* Sales and ratios */
 .sales-card {padding:20px}
@@ -454,7 +462,7 @@ $tab_positions
 [class*="st-key-foreign_history_"] [data-testid="stFullScreenFrame"] {min-width:var(--history-width)}
 $history_widths
 
-/* Overview, Financials and Valuation & Peers: one calm column. See UI_GUIDELINES.md.
+/* Every tab but Sales & Ratios: one calm column. See UI_GUIDELINES.md.
    Pillars are flat sections split by a divider, and an expander is the only box around its content. */
 .stApp $calm {gap:24px}
 $calm > :is([class*="st-key-pillar_"],.stLayoutWrapper:has(> [class*="st-key-pillar_"])) {margin-top:8px}
@@ -615,7 +623,8 @@ html,.stApp [data-testid="stMain"] {scroll-behavior:smooth}
 }
 </style>
 """).substitute(
-    THEME, calm=":is(.st-key-section_body_dashboard,.st-key-section_body_bar_chart,.st-key-section_body_balance)", history_widths="\n".join(f".st-key-foreign_history_{n} {{--history-width:{80 + n * 52}px}}" for n in range(1, 9)),
+    THEME, calm=":is(.st-key-section_body_dashboard,.st-key-section_body_bar_chart,.st-key-section_body_balance,"
+         ".st-key-section_body_description)", history_widths="\n".join(f".st-key-foreign_history_{n} {{--history-width:{80 + n * 52}px}}" for n in range(1, 9)),
     tab_positions="\n".join(
         f'.st-key-research_sections [role="radiogroup"]:has(> button:nth-of-type({n + 1}):is([kind="segmented_controlActive"],'
         f'[aria-checked="true"],[aria-pressed="true"]))::after {{--tab:{n}}}' for n in range(1, 5)),
@@ -2284,7 +2293,7 @@ def filing_translation(ticker, result):
     scan = json.dumps([[f["url"] for f in result["filings"]], texts])
     key = (ticker, hashlib.sha256(scan.encode()).hexdigest())
     cache = st.session_state.setdefault("filing_translations", {})
-    if st.button("Translate to Plain English", icon=":material/auto_awesome:", type="secondary") and key not in cache:
+    if st.button("Translate to plain English", icon=":material/auto_awesome:", type="secondary") and key not in cache:
         with st.spinner("Translating filing jargon..."):
             cache[key] = translate_10k_changes(ticker, *texts)
     if key not in cache:
@@ -2298,20 +2307,18 @@ def filing_translation(ticker, result):
         st.caption(f"AI translation of SEC {form} excerpts · Verify in original filing")
     else:
         st.caption("First sentences from SEC excerpts (AI unavailable) · Verify in original filing")
-    return ([card | point | {"translation_source": source} for card, point in zip(selected, translation["risk_points"])],
-            [card | point | {"translation_source": source} for card, point in zip(bets, translation["opportunity_points"])])
+    return ([card | point for card, point in zip(selected, translation["risk_points"])],
+            [card | point for card, point in zip(bets, translation["opportunity_points"])])
 
 
 def risk_heading(result):
     """Only promise analyst pushback when the source holds real Q&A."""
     if result.get("has_qa"):
-        return "Risks & Analyst Pushback"
-    return "Key Risks from Transcript" if result.get("source_label") == earnings.TRANSCRIPT else "Key Risks from Release"
+        return "Risks and analyst pushback"
+    return "Key risks from transcript" if result.get("source_label") == earnings.TRANSCRIPT else "Key risks from release"
 
 
 def earnings_card(result):
-    tone = result["tone"]
-    accent = tone_color({"Confident": "emerald", "Defensive": "rose"}.get(tone))
     if result["error_message"]:
         st.warning(result["error_message"])
 
@@ -2327,29 +2334,29 @@ def earnings_card(result):
     if result.get("excerpted"):
         source += " · Selected excerpts from a long source"
     st.html(f"""
-    <section class="management-summary" style="--accent:{accent}">
-      <strong>Management Summary</strong> &nbsp; <span class="earnings-pill">{escape(tone or "Source excerpts")}</span>
-      <p>{escape(result["tone_reason"])}</p>
-      <h4>Forward Guidance</h4><p>{escape(result["guidance"])}</p>
-      <h4>Key Takeaways</h4>{bullets(result["takeaways"])}
-      <h4>{escape(risk_heading(result))}</h4>{bullets(result["risks_and_qa"])}
+    <section class="earnings-summary" aria-label="Management summary">
+      <div><h4>Management tone <span class="tag">{escape(result["tone"] or "Source excerpts")}</span></h4>
+        <p>{escape(result["tone_reason"])}</p></div>
+      <div><h4>Forward guidance</h4><p>{escape(result["guidance"])}</p></div>
+      <div><h4>Key takeaways</h4>{bullets(result["takeaways"])}</div>
+      <div><h4>{escape(risk_heading(result))}</h4>{bullets(result["risks_and_qa"])}</div>
       <small>{ai_badge(result.get("source"))}{source}</small>
     </section>""")
 
 
 def earnings_metrics(dates, currency):
     actual, estimate = dates.get("actual"), dates.get("estimate")
-    badge = ""
+    outcome = ""
     if None not in (actual, estimate):
         label, tone = ("Beat", "emerald") if actual > estimate else (
             ("Miss", "rose") if actual < estimate else ("In line", "muted"))
-        badge = f'<span class="earnings-pill" style="--accent:{tone_color(tone)}">{label}</span>'
+        outcome = f'<b style="color:{tone_color(tone)}">{label}</b>'
     st.html(f"""
     <div class="earnings-dates">
-      <div>Last reported<b>{escape(dates.get("last", "Unavailable"))}</b></div>
-      <div>EPS · actual vs. estimate<b>{escape(starter_price(actual, currency))} vs.
-      {escape(starter_price(estimate, currency))} {badge}</b></div>
-      <div>Next earnings · estimated<b>{escape(dates.get("next", "Unavailable"))}</b></div>
+      <div><small>Last reported</small><strong>{escape(dates.get("last", "Unavailable"))}</strong></div>
+      <div><small>EPS · actual vs. estimate</small><strong>{escape(starter_price(actual, currency))} vs.
+      {escape(starter_price(estimate, currency))}</strong> {outcome}</div>
+      <div><small>Next earnings · estimated</small><strong>{escape(dates.get("next", "Unavailable"))}</strong></div>
     </div>""")
 
 
@@ -2398,93 +2405,87 @@ def earnings_panel(ticker, currency):
     def clear_selection():
         st.session_state.pop(selected, None)
 
-    with st.container(key="panel_earnings", border=True):
-        st.subheader("Latest Earnings Call & Guidance")
-        header = st.empty()
-        st.caption("Use the latest SEC earnings release for management commentary, or supply the call transcript for analyst Q&A.")
+    with st.container(key="earnings_brief", gap="small"):
+        st.html('<h3 class="pillar-title">Latest earnings</h3>')
+        st.caption("Summarizes the latest SEC earnings release, with the report date, EPS against estimates and the next earnings date. "
+                   "Add the call transcript to include analyst Q&A.")
         if not earnings.sec_user_agent():
             st.caption(earnings.SETUP)
-        with st.expander("Have a full transcript? Paste text or upload TXT/PDF"):
+        # The button and its result sit above the optional transcript, which has to be read first.
+        action, output = st.container(), st.container(gap="small")
+        with st.expander("Add a call transcript"):
             st.caption("On submission, up to 25,000 characters go to Gemini when configured. Long calls use excerpts including late Q&A.")
-            pasted = st.text_area("Transcript", height=160, on_change=clear_selection, key=f"earnings_paste_{ticker}").strip()
-            upload = st.file_uploader("TXT or text-based PDF · up to 20 MB", type=["txt", "pdf"],
+            pasted = st.text_area("Paste the text", height=160, on_change=clear_selection, key=f"earnings_paste_{ticker}").strip()
+            upload = st.file_uploader("Or upload a TXT or text-based PDF", type=["txt", "pdf"], max_upload_size=20,
                                       on_change=clear_selection, key=f"earnings_file_{ticker}")
-        if st.button("Summarize Latest Earnings", icon=":material/auto_awesome:", type="primary", key=f"earnings_run_{ticker}"):
+        if action.button("Summarize latest earnings", icon=":material/auto_awesome:", type="primary", key=f"earnings_run_{ticker}"):
             st.session_state.pop(selected, None)
-            with st.spinner("Analyzing management commentary..."):
+            with output, st.spinner("Analyzing management commentary..."):
                 st.session_state[calendar] = earnings.earnings_dates(ticker)
                 try:
                     st.session_state[selected] = earnings_analysis(ticker, pasted, upload, cache)
                 except ValueError as exc:
                     st.warning(str(exc))
-        if calendar in st.session_state:
-            with header.container():
+        with output:
+            if calendar in st.session_state:
                 earnings_metrics(st.session_state[calendar], currency)
-        else:
-            header.caption("Report date, EPS comparison and next earnings date load with your summary.")
-    result = cache.get(st.session_state.get(selected))
-    if result:
-        earnings_card(result)
+            if result := cache.get(st.session_state.get(selected)):
+                earnings_card(result)
 
 
 def risk_detector(ticker, analyst):
     from risk_diff import compare_risk_factors
 
-    with st.container(border=True, key="panel_risks"):
+    with st.container(key="pillar_filing_changes", gap="small"):
         key = f"annual_scan_{ticker}"
         result = st.session_state.get(key)
+        st.html('<h3 class="pillar-title">What changed in the annual report</h3>')
         if not result or result.get("notice") or "top_risks" not in result:
-            st.subheader("Spot What Management Quietly Added—or Bet On—This Year")
             if result and result.get("notice"):
-                st.write(result["notice"])
+                st.markdown(_currency_text(result["notice"]))
                 if result.get("filings"):
-                    st.html(f'<div class="scan-strip"><strong>SEC.gov · {annual_links(result["filings"])}</strong></div>')
+                    st.html(f'<div class="filing-links">SEC.gov · {annual_links(result["filings"])}</div>')
             else:
-                st.write("Automatically compares the company's latest two official SEC 10-K filings to "
-                         "highlight newly added risks (Item 1A) and new R&D or strategic bets (Item 1 & 7).")
-            if st.button("Scan Latest Two 10-Ks", key=f"scan_{ticker}", type="primary"):
+                st.caption("Compares the latest two official 10-K filings to find newly added risks (Item 1A) "
+                           "and new R&D or strategic bets (Items 1 and 7).")
+            if st.button("Scan latest two 10-Ks", key=f"scan_{ticker}"):
                 with st.spinner("Scanning latest two SEC 10-K filings..."):
                     st.session_state[key] = compare_risk_factors(ticker)
                 # Rebuild the PDF above the tabs with the current ticker's scan.
                 st.rerun()
             return
 
-        links = annual_links(result["filings"])
-        st.html(f'<div class="scan-strip"><strong>SEC.gov · {links}</strong>'
-                f'<span>{escape(result["takeaway"])}</span></div>')
+        st.html(f'<div class="filing-takeaway">{escape(result["takeaway"])}</div>'
+                f'<div class="filing-links">SEC.gov · {annual_links(result["filings"])}</div>')
         risks, bets = filing_translation(ticker, result)
-        left, right = st.columns(2)
+        left, right = st.columns(2, gap="large")
         with left:
-            _brief_column("Top 3 Risks · Item 1A", risks, "rose", result["risk_notice"])
+            _brief_column("Top risks · Item 1A", risks, result["risk_notice"])
         with right:
-            _brief_column("Top 3 Opportunities & New Bets · Item 1 & 7", bets,
-                          "emerald", result["initiative_notice"])
-        with st.expander("All detected filing changes & raw SEC excerpts", expanded=False):
+            _brief_column("Opportunities and new bets · Items 1 and 7", bets, result["initiative_notice"])
+        with st.expander("All changes with SEC excerpts"):
             st.caption("New refers to the disclosure. A removed paragraph does not establish that a risk ended.")
             excerpts = []
             for change in result["changes"] + result["initiatives"]:
                 title = f'Item {change["item"]} · {change["status"]} · {change["topics"][0]}'
-                before = escape(change["before"]) or "No matching prior paragraph"
-                after = escape(change["after"]) or "No matching current paragraph"
-                excerpts.append(f'<div class="risk-box"><strong>{escape(title)}</strong>'
-                                f'<div class="risk-grid"><div><b>Before</b><br>{before}</div>'
-                                f'<div><b>After</b><br>{after}</div></div></div>')
+                # A new or removed paragraph has one side, so it takes the full width.
+                sides = [(label, change[key]) for label, key in (("Before", "before"), ("After", "after")) if change[key]]
+                body = "".join(f"<div><small>{label}</small>{escape(text)}</div>" for label, text in sides)
+                excerpts.append(f'<div class="risk-box"><h4>{escape(title)}</h4>'
+                                f'<div class="risk-grid">{body}</div></div>')
             if excerpts:
                 st.html("".join(excerpts))
             else:
                 st.caption("No material changes detected.")
 
 
-def _brief_column(title, cards, tone, notice):
-    parts = [f'<div class="brief-heading">{escape(title)}</div>']
+def _brief_column(title, cards, notice):
+    parts = [f"<h4>{escape(title)}</h4>"]
     for card in cards:
-        pills = move_pill(card["status"], tone) + " " + move_pill(card["topic"], "muted")
-        badge = ai_badge(card.get("translation_source"), "Gemini Translation")
-        footer = f'<br><small style="color:{THEME["muted"]}">{badge}Verify in original filing</small>' if badge else ""
-        parts.append(f'<article class="brief-card">'
-                     f'<div><strong>{escape(card["headline"])}</strong><span>{pills}</span></div>'
-                     f'{escape(card["summary"])}{footer}</article>')
-    st.html("".join(parts))
+        parts.append(f'<article class="brief-card"><strong>{escape(card["headline"])}</strong>'
+                     f'<small>{escape(card["status"])} · {escape(card["topic"])}</small>'
+                     f'<p>{escape(card["summary"])}</p></article>')
+    st.html(f'<div class="brief-column">{"".join(parts)}</div>')
     if notice or not cards:
         st.caption(notice or "No material new or expanded disclosures found.")
 
@@ -2624,7 +2625,7 @@ def piotroski_card(facts, currency, years):
 
 
 def filing_trail(data, analyst):
-    with st.expander("Browse Official SEC Filings Trail", expanded=False):
+    with st.expander("Recent SEC filings"):
         filings = pd.DataFrame(data["filings"])
         if filings.empty:
             st.caption("No matching SEC filings returned.")
@@ -3016,7 +3017,7 @@ def main():
         )
         st.session_state["last_section"] = section
         icon, subtitle = sections[section]
-        if section not in ("Overview", "Financials", "Valuation & Peers"):  # These open with the company name. The tab already names them.
+        if section == "Sales & Ratios":  # The other tabs open with the company name.
             with st.container(key=f"section_heading_{icon}"):
                 st.markdown(f"**{section}** {subtitle}")
     # Clear the prior section before a slow provider can leave stale cards under the new title.
