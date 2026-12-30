@@ -1,10 +1,10 @@
 # EquityInsight AI
 
-EquityInsight AI is a Python and Streamlit research terminal for listed equities. It uses Yahoo Finance through `yfinance`, the SEC EDGAR public submissions API, and deterministic local text analysis. It requires internet access for market data and filings. There are no API keys, subscriptions, model calls, or accounts to configure.
+EquityInsight AI is a Python and Streamlit research terminal for listed equities. It uses Yahoo Finance through `yfinance`, the SEC EDGAR public submissions API, and deterministic local text analysis. It requires internet access for market data and filings. No paid subscription or account is needed for market data. SEC filings need a `SEC_USER_AGENT` contact string. Two API keys are optional: `GEMINI_API_KEY` for AI summaries and `FINNHUB_API_KEY` for backup quotes.
 
 ## Run locally
 
-Target Python **3.12.14** and Streamlit **1.69.0**. The legacy Python 3.9 environment uses Streamlit 1.50.0 and yfinance 1.2.0 via version markers in `requirements.txt`. Select `.venv/bin/python` in your editor. If the environment uses an older interpreter, move it aside before creating a fresh one. If `python3.12` is outside your PATH, use its absolute path below.
+Target Python **3.12.14** and Streamlit **1.69.0**. Select `.venv/bin/python` in your editor. If the environment uses an older interpreter, move it aside before creating a fresh one. If `python3.12` is outside your PATH, use its absolute path below.
 
 ```sh
 python3.12 -m venv .venv
@@ -50,6 +50,12 @@ The earnings panel requests the latest 8-K Item 2.02 exhibit only on submission 
 Yahoo coverage varies by ticker and exchange. SEC EDGAR covers registered filers and can include 20-F, 40-F, and 6-K for foreign issuers. The language audit uses available filing descriptions, business summaries, headlines, and uploaded PDF text. Missing or sparse disclosures reduce coverage.
 
 Sources and access policies are documented by [Yahoo Finance](https://finance.yahoo.com/), [yfinance](https://github.com/ranaroussi/yfinance), and the [SEC EDGAR APIs](https://www.sec.gov/search-filings/edgar-application-programming-interfaces).
+
+## Contact and disclaimer
+
+Report problems or ask questions on [GitHub Issues](https://github.com/adarshfromearth/equityinsight-ai/issues).
+
+EquityInsight AI is for informational and research purposes only. It is not investment advice.
 
 ## Files
 

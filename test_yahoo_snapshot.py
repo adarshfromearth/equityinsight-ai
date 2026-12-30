@@ -212,9 +212,7 @@ class ReportTests(SnapshotCase):
         self.assertIn(date, analyzer.disclosures(stored)[0])
         self.assertEqual(ui.scorecard_html(first), ui.scorecard_html(second))
 
-    def test_page_names_the_snapshot(self):
-        data = self.data(False)
-
+    def page(self, data):
         def page():
             import main
             main.main()
@@ -226,10 +224,36 @@ class ReportTests(SnapshotCase):
             app.query_params["ticker"] = "AAPL"
             app.run()
         self.assertFalse(app.exception, app.exception)
+        return app
+
+    def test_page_names_the_snapshot(self):
+        data = self.data(False)
+        app = self.page(data)
         date = data["quote_snapshot_date"]
         self.assertTrue(any(f"saved on {date}" in note.value for note in app.caption))
         self.assertTrue(any(f"Quote: Snapshot ({date})" in str(block.proto) for block in app.get("html")))
         self.assertFalse(any("temporarily unavailable" in note.value for note in app.info))
+
+    def test_every_page_ends_with_the_disclaimer_and_contact(self):
+        company_page = self.data(False)
+        fund = dict(company_page, quoteType="ETF", name="Example Fund")
+        for kind, data, marker in (("company", company_page, None), ("fund", fund, ui.FUND_NOTICE),
+                                   ("unknown", dict(ticker="ZZZZZZ"), "Ticker not found"),
+                                   ("index", dict(ticker="^GSPC", quoteType="INDEX", price=1.0), "Not supported")):
+            with self.subTest(kind=kind):
+                app = self.page(data)
+                if marker:
+                    self.assertTrue(any(marker in note.value for note in [*app.info, *app.warning]))
+                notes = [note.value for note in app.caption]
+                self.assertEqual(sum("not investment advice" in note for note in notes), 1)
+                self.assertIn(ui.ISSUES_URL, notes[-1])
+
+
+class SharedStateTests(SnapshotCase):
+    def test_callers_cannot_change_the_saved_quote(self):
+        with patch.object(Refused, "info", company("Apple Inc.")):
+            fetch.quote("AAPL", [])["forwardEps"] = -1
+        self.assertEqual(fetch._last_good()["quotes"]["AAPL"][1]["forwardEps"], 12)
 
 
 class BuilderTests(SnapshotCase):

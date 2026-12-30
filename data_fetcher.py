@@ -878,7 +878,7 @@ def quote(symbol, issues):
                 LOG.warning("Yahoo quote for %s is incomplete, using the saved snapshot", symbol)
                 yahoo_quote.clear(symbol)  # Ask again next time instead of reusing the thin answer.
                 break
-            saved[symbol] = (time.time(), info)
+            saved[symbol] = (time.time(), dict(info))  # Callers add fields to the quote they receive.
             return pence_to_pounds(info)
     issues.append(f"{symbol} quote details unavailable")
     chart, entry = chart_quote(symbol), snapshot_entry(symbol)

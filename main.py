@@ -2870,6 +2870,16 @@ def main():
         render_section(section, symbol, analyst, qp_from)
 
 
+ISSUES_URL = "https://github.com/adarshfromearth/equityinsight-ai/issues"
+
+
+def page_footer(data):
+    """Sources, disclaimer and contact. Every page that ends early must call this too."""
+    for line in disclosures(data):
+        st.caption(line)
+    st.caption(f"Questions or problems? [Open an issue on GitHub]({ISSUES_URL}).")
+
+
 def render_section(section, symbol, analyst, qp_from):
     custom_peers = st.session_state.get(f"custom_peers_{symbol}", [])
     with st.spinner("Loading custom peers..." if custom_peers else f"Loading {symbol} research…"):
@@ -2888,6 +2898,7 @@ def render_section(section, symbol, analyst, qp_from):
         }
     if reason := unsupported_reason(data):
         st.warning(reason)
+        page_footer(data)
         return
     fund, fund_key = bool(fund_label(data)), f"fund_{symbol}"
     if fund != bool(st.session_state.get(fund_key)):
@@ -2922,6 +2933,7 @@ def render_section(section, symbol, analyst, qp_from):
             st.download_button("Export PDF Report", data=dossier(data, report_date=today), key="pack_pdf",
                                file_name=f"{symbol}_EquityInsight_AI_Report_{today.isoformat()}.pdf",
                                mime="application/pdf")
+            page_footer(data)
             return
         # Reserve the title's place above the peer controls. Its figures need the prepared snapshot.
         slot = st.empty() if section != "Overview" else None
@@ -2966,8 +2978,7 @@ def render_section(section, symbol, analyst, qp_from):
         filing_trail(data, analyst)
     elif section == "Sales & Ratios":
         sales_and_ratios(data, report, analyst, fii_summary)
-    for line in disclosures(data):
-        st.caption(line)
+    page_footer(data)
 
 
 if __name__ == "__main__":
