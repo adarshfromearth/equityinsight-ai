@@ -89,7 +89,8 @@ def _read_archive(z, periods, filings, identifiers):
         info = classify_institution(cik, cover["FILINGMANAGER_STATEORCOUNTRY"], name)
         if not info["is_foreign"]:
             continue
-        amend = cover.get("AMENDMENTTYPE", "").upper().strip()
+        # Some original reports carry an amendment label by mistake, so trust the form type.
+        amend = cover.get("AMENDMENTTYPE", "").upper().strip() if r["SUBMISSIONTYPE"] == "13F-HR/A" else ""
         acc = r["ACCESSION_NUMBER"]
         filed = _date(r["FILING_DATE"])
         key = (filed, int(cover.get("AMENDMENTNO") or 0), acc)
@@ -322,33 +323,43 @@ def get_fii_summary(ticker, shares_outstanding=None):
             return {"status": "unresolved"}
         q = quarters[0]
         holders, eligible_prior = _quarter_holders(db, cusip, q)
-        totals, counts = {}, {}
-        for period, shares, value, count in db.execute("""
-            SELECT report_quarter,sum(shares_held),sum(market_value_usd),
-                   count(DISTINCT CASE WHEN shares_held > 0 THEN institution_cik END)
+        totals = {}
+        for period, shares, value in db.execute("""
+            SELECT report_quarter,sum(shares_held),sum(market_value_usd)
             FROM fii_holdings WHERE cusip=? GROUP BY report_quarter""", (cusip,)):
             totals[period] = (shares, value)
-            counts[period] = count
+        # A late or withheld report must not look like a sale, so the trend follows only
+        # managers with public holdings in every quarter shown.
+        marks = ",".join("?" * len(quarters))
+        steady, trend = f"""SELECT institution_cik FROM fii_holdings WHERE shares_held>0 AND report_quarter IN ({marks})
+            GROUP BY institution_cik HAVING count(DISTINCT report_quarter)=?""", {}
+        comparable = db.execute(f"SELECT count(*) FROM ({steady})", (*quarters, len(quarters))).fetchone()[0]
+        for period, shares, count in db.execute(f"""
+            SELECT report_quarter,sum(shares_held),count(DISTINCT CASE WHEN shares_held > 0 THEN institution_cik END)
+            FROM fii_holdings WHERE cusip=? AND institution_cik IN ({steady}) GROUP BY report_quarter""",
+                                                (cusip, *quarters, len(quarters))):
+            trend[period] = (shares, count)
 
     def pct(shares):
         return 100 * shares / shares_outstanding if shares_outstanding and shares_outstanding > 0 else None
 
     history = []
-    for period in reversed(quarters):
-        owned = pct(totals.get(period, (0, 0))[0])
+    for period in reversed(quarters if comparable else []):
+        shares, count = trend.get(period, (0, 0))
+        owned = pct(shares)
         prior = _previous(period)
-        before = pct(totals.get(prior, (0, 0))[0]) if prior in quarters else None
-        history.append(dict(quarter=period, ownership_percent=owned, fii_count=counts.get(period, 0),
+        before = pct(trend.get(prior, (0, 0))[0]) if prior in quarters else None
+        history.append(dict(quarter=period, ownership_percent=owned, fii_count=count,
                             qoq_change_pp=owned - before if before is not None else None))
     for h in holders:
         h["ownership_percent"] = pct(h["shares_held"])
     value = totals.get(q, (0, 0))[1]
     active = sum(h["shares_held"] > 0 for h in holders)
-    # Keep history as filed, but use only comparable managers for the exit price.
+    # Use only comparable managers for the exit price.
     buys, sells, change, signal, summary = reconcile_flow(holders, q, {q: totals.get(q, (0, 0)),
                                                                      _previous(q): eligible_prior})
     changes = [h["shares_change_qoq"] for h in holders if h["shares_change_qoq"] is not None]
-    return dict(status="ok" if holders else "no_holders", quarter=q, fii_ownership_percent=history[-1]["ownership_percent"],
+    return dict(status="ok" if holders else "no_holders", quarter=q, fii_ownership_percent=pct(totals.get(q, (0, 0))[0]),
                 total_fii_value_usd=value, fii_count=active, total_fii_holders=active,
                 qoq_net_shares_change=sum(changes) if changes else None, funds_buying_count=buys, funds_selling_count=sells,
                 net_fii_flow_usd=change, qoq_net_value_change_usd=change, history=history, top_holders=holders,

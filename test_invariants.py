@@ -2872,6 +2872,28 @@ def fii_fixtures():
             post.return_value.json.return_value = [{"data": [{"figi": "FIGI"+c}]}]
             assert fii.get_fii_summary(c)["top_holders"][0]["action_type"] == action
 
+    # An original report mislabeled as an amendment still counts, and a withheld one is not a sale.
+    with TemporaryDirectory() as temp, patch.object(fii, "DB_PATH", Path(temp)/"test.db"), \
+            patch.object(fii, "_resolve", return_value="A"):
+        periods, filings = set(), fii.defaultdict(dict)
+        mislabeled = archive("30-JUN-2024", [("NEW HOLDINGS", [("A", 6, "")])])
+        for content in (archive("31-MAR-2024", [("", [("A", 5, "")])]), mislabeled):
+            with ZipFile(BytesIO(content)) as z:
+                fii._read_archive(z, periods, filings, set())
+        info = classify_institution("999", "Q8")
+        filed = (fii._date("01-AUG-2024"), 0, "x")
+        for quarter, shares in (("2024Q1", 50), ("2024Q2", 0)):
+            filings["0000000999", quarter][filed] = (False, "Withheld Bank", info, {"A": ["Company", shares, shares]})
+        with fii.closing(fii.sqlite3.connect(fii.DB_PATH)) as db:
+            fii._save(db, periods, filings, set())
+        result = fii.get_fii_summary("ABC", 100)
+        assert [r["ownership_percent"] for r in result["history"]] == [5, 6]
+        assert result["fii_ownership_percent"] == 6 and result["qoq_net_shares_change"] == 1
+        filings["0000000123", "2024Q2"] = {filed: (False, "Fund", info, {"A": ["Company", 0, 0]})}
+        with fii.closing(fii.sqlite3.connect(fii.DB_PATH)) as db:
+            fii._save(db, periods, filings, set())
+        assert fii.get_fii_summary("ABC", 100).get("history") == []
+
 
 def run():
     rows = []

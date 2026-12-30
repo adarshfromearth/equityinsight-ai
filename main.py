@@ -2843,12 +2843,16 @@ def fii_panel(symbol, data):
     st.markdown("**Foreign ownership by quarter**")
     if data["fii_ownership_percent"] is None:
         st.caption("Shares outstanding are unavailable for this stock.")
+    elif not data["history"]:
+        st.caption("No fund has public holdings in every quarter, so there is no trend to compare.")
     else:
         history = data["history"]
         fig = foreign_ownership_chart(history)
         with st.container(key=f"foreign_history_{len(history)}"):
             st.plotly_chart(fig, theme=None, config={"displayModeBar": False})
-        st.caption("Estimates use today’s shares outstanding for all quarters. Changes are in percentage points (pp).")
+        st.caption("Counts only funds with public holdings in every quarter shown, so a late or withheld report does not look like a sale. "
+                   "Bars can sit below the ownership figure above. "
+                   "Estimates use today’s shares outstanding for all quarters. Changes are in percentage points (pp).")
     st.markdown("**Top foreign holders**")
     rows = data["top_holders"]
     if len(rows) > 5 and not st.toggle("Show all foreign funds", key=f"fii_all_{symbol}"):
