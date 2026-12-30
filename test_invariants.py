@@ -1557,8 +1557,9 @@ def check_sections(data):
             app.run()
             app.session_state["research_section"] = section  # Opening a ticker always starts on Overview.
             app.run()
-            if section == "Overview":  # It opens with the company name instead of a section heading.
-                assert any("Verdict and valuation" in str(block.proto) for block in app.get("html"))
+            opening = {"Overview": "Verdict and valuation", "Valuation & Peers": "Peer snapshot"}.get(section)
+            if opening:  # These open with the company name instead of a section heading.
+                assert any(opening in str(block.proto) for block in app.get("html")), section
             else:
                 assert any(f"**{section}**" in note.value for note in app.markdown), section
         assert not app.exception, (data["ticker"], section, app.exception)
@@ -1644,7 +1645,7 @@ def test_cashflow_outliers():
         with patch.object(ui, "st") as display:
             draw(excluded, str)
             note = display.html.call_args_list[0].args[0]
-            assert "#E5B966" in note and "Original cash estimate" in note and excluded["valuation_warning"] in note
+            assert "#E5B966" not in note and "Original cash estimate" in note and excluded["valuation_warning"] in note
     for fields, gap in [(dict(ttm_fcf=201, ttm_revenue=100), None), ({}, 1.51), ({}, -1.51),
                         (dict(rev_growth_yoy=-.21), .51), (dict(data, ttm_revenue=1000, ttm_fcf=121), 0)]:
         assert model.valuation_warning(fields, gap)

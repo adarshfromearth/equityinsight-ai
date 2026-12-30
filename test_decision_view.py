@@ -213,7 +213,10 @@ class LayoutTests(unittest.TestCase):
                 if choice:
                     app.session_state["ownership_reports"] = choice
                 app.run()
-                self.assertTrue(any(f"**{section}**" in note.value for note in app.markdown))
+                if section == "Valuation & Peers":  # It opens with the company name instead of a section heading.
+                    self.assertIn("Peer snapshot", "".join(str(block.proto) for block in app.get("html")))
+                else:
+                    self.assertTrue(any(f"**{section}**" in note.value for note in app.markdown))
             ui.cached_business_signals.clear()
         self.assertFalse(app.exception, app.exception)
         return app

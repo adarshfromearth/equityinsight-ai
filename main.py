@@ -114,20 +114,19 @@ STYLE = Template("""
 .stApp button:focus-visible {outline:2px solid var(--action)!important;outline-offset:2px}
 
 /* Cards */
-.thesis,.report-summary,.ownership-summary,.sales-card,.management-summary,.compare-card,
+.thesis,.report-summary,.ownership-summary,.sales-card,.management-summary,
 .statement,.health-list,.health-intro,[data-testid="stMetric"],
 .stApp [class*="st-key-panel_"],.stApp [data-testid="stExpander"] > details {
  background:var(--card);border:var(--hairline);border-radius:12px}
-.thesis,.report-summary,.ownership-summary,.management-summary,.compare-card {
+.thesis,.report-summary,.ownership-summary,.management-summary {
  padding:16px 20px;font-size:16px;line-height:24px;overflow-wrap:anywhere}
 .report-summary small,.ownership-summary small,.management-summary small,.thesis small {font-size:12px;line-height:16px}
-.stApp :is([data-testid="stMetric"],.ei-card,.compare-card,.ratio-strip) {transition:border-color 180ms ease}
-.stApp :is([data-testid="stMetric"],.ei-card,.compare-card,.ratio-strip):hover {
+.stApp :is([data-testid="stMetric"],.ei-card,.ratio-strip) {transition:border-color 180ms ease}
+.stApp :is([data-testid="stMetric"],.ei-card,.ratio-strip):hover {
  border-color:var(--line_strong)}
 .card-title {font-size:16px;line-height:24px;font-weight:600}
 .tag {display:inline-block;border-radius:4px;padding:0 8px;font-size:12px;line-height:20px;font-weight:500;
  white-space:nowrap;background:var(--card_hover)}
-.note {background:var(--card);border:var(--hairline);border-radius:8px;padding:12px 16px;font-size:14px;line-height:20px}
 
 .earnings-dates {display:flex;flex-wrap:wrap;gap:16px 48px;padding:12px 0;border-block:var(--hairline);
  font-size:14px;color:var(--muted)}
@@ -183,12 +182,10 @@ STYLE = Template("""
 .st-key-overview_news .news-summary li {font-size:14px;line-height:20px}
 
 /* Tables */
-.peer-badge {display:inline-block;color:var(--muted);background:var(--card_hover);
- border-radius:4px;padding:4px 8px;font-size:12px;overflow-wrap:anywhere}
 .rival-wrap {overflow-x:auto}
 .rival-wrap table {width:100%;border-collapse:separate;border-spacing:0;text-align:right;font-size:14px}
 .rival-wrap :is(th,td) {padding:12px 8px;border:0;border-bottom:var(--hairline);text-align:right;vertical-align:middle}
-.rival-wrap th {color:var(--muted);font-size:12px;font-weight:500}
+.rival-wrap th {color:var(--muted);font-size:12px;font-weight:400}
 .rival-wrap tbody th {color:var(--text);font-size:14px;font-weight:600}
 .rival-wrap tr>:first-child {text-align:left;position:sticky;left:0;background:var(--card)}
 .rival-wrap .active>*,.rival-wrap tr.active>:first-child {background:var(--card_hover)}
@@ -196,7 +193,7 @@ STYLE = Template("""
 .rival-wrap a.peer-ticker-link {color:var(--text);text-decoration:none;white-space:nowrap}
 .rival-wrap .peer-link-arrow {padding-left:4px;color:var(--muted)}
 .rival-wrap a.peer-ticker-link:is(:hover,:focus-visible) {text-decoration:underline;text-underline-offset:3px}
-.rival-wrap .winner {color:var(--emerald);font-weight:600}
+.rival-wrap .winner {font-weight:600}
 a.peer-back {display:inline-block;background:var(--card);color:var(--text);border:var(--hairline);
  border-radius:8px;padding:4px 12px;font-size:14px;text-decoration:none}
 a.peer-back:is(:hover,:focus-visible) {border-color:var(--line_strong)}
@@ -243,7 +240,7 @@ a.peer-back:is(:hover,:focus-visible) {border-color:var(--line_strong)}
 [class*="st-key-tone_emerald_"] {--tone:var(--emerald)}
 [class*="st-key-tone_rose_"] {--tone:var(--rose)}
 .stApp .st-key-plain_kpis [data-testid="stMetricValue"] {color:var(--text)}
-.stApp .st-key-plain_kpis [data-testid="stMetricDelta"] {
+.stApp :is(.st-key-plain_kpis,.st-key-entry_price) [data-testid="stMetricDelta"] {
  color:var(--tone,var(--muted));background:var(--card_hover);border-radius:4px;padding:0 8px;line-height:20px}
 :is(.st-key-plain_kpis,.st-key-entry_price) [data-testid="stMetricDelta"] svg {display:none}
 .stApp [class*="st-key-tone_"] [data-testid="stCaptionContainer"] p {color:var(--tone,var(--muted))}
@@ -305,12 +302,10 @@ ul.kpi-tests li {font-size:14px;line-height:20px}
 /* Fair value rule: a fixed 52-week scale. Markers beyond it sit in the end gutters. */
 .value-rule {color:var(--muted);font-size:12px;line-height:16px}
 .ei-card .value-rule {padding:12px 16px 16px;border-top:var(--hairline)}
-.rule-box {background:var(--card);border:var(--hairline);border-radius:12px;padding:12px 20px 16px}
 .rule-key,.rule-ends {display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 24px}
 .rule-key {justify-content:flex-start}
 .rule-ends {margin-inline:20px}
 .rule-key b {color:var(--text);font-weight:600}
-.rule-key .rule-gold b {color:var(--gold)}
 .rule-key i {display:inline-block;margin-right:8px;vertical-align:-2px}
 .rule-track {position:relative;height:2px;margin:16px 20px 12px;border-radius:1px;background:var(--line_strong)}
 .rule-track::before,.rule-track::after {content:"";position:absolute;top:-3px;width:1px;height:8px;background:var(--line_strong)}
@@ -460,59 +455,70 @@ $tab_positions
 [class*="st-key-foreign_history_"] [data-testid="stFullScreenFrame"] {min-width:var(--history-width)}
 $history_widths
 
-/* Overview: one calm column. See UI_GUIDELINES.md.
+/* Overview and Valuation & Peers: one calm column. See UI_GUIDELINES.md.
    Pillars are flat sections split by a divider, and an expander is the only box around its content. */
-.stApp .st-key-section_body_dashboard {gap:24px}
-.st-key-section_body_dashboard > :is([class*="st-key-pillar_"],.stLayoutWrapper:has(> [class*="st-key-pillar_"])) {margin-top:8px}
+.stApp $calm {gap:24px}
+$calm > :is([class*="st-key-pillar_"],.stLayoutWrapper:has(> [class*="st-key-pillar_"])) {margin-top:8px}
 .stApp [class*="st-key-pillar_"] {border-top:var(--hairline);padding-top:24px}
 .stApp :is(.st-key-pillar_details,.st-key-pillar_context) {gap:8px}
 .stApp .st-key-page_footer {margin-top:8px;border-top:var(--hairline);padding-top:16px;gap:4px}
-.st-key-section_body_dashboard :is([class*="st-key-pillar_"],[data-testid="stExpander"])
+$calm :is([class*="st-key-pillar_"],[data-testid="stExpander"])
  :is(.ownership-summary,.report-summary,.thesis,.ei-card,.ratio-strip,[data-testid="stMetric"]) {
  background:none;border:0;border-radius:0;padding:0}
-.st-key-section_body_dashboard .ratio-strip {gap:16px}
-.st-key-section_body_dashboard .ratio-strip div {padding:0;border:0}
-.st-key-section_body_dashboard [data-testid="stExpander"] .ei-card :is(.ei-grid,details) {padding:0;border:0}
-.st-key-section_body_dashboard [data-testid="stExpander"] .ei-card details {margin-top:16px}
-.st-key-section_body_dashboard [data-testid="stExpander"] .ei-factors {grid-template-columns:repeat(6,minmax(0,1fr))}
-.st-key-section_body_dashboard .report-summary p {margin:0 0 4px}
-.st-key-section_body_dashboard .st-key-pillar_matrix h3 {padding:0 0 12px}
-.st-key-section_body_dashboard .case-column:first-child .case-group:first-child {padding-top:0}
-.st-key-section_body_dashboard .case-column:last-child .case-group:last-child {padding-bottom:0}
-@media(min-width:768px) {.st-key-section_body_dashboard .case-column .case-group:first-child {padding-top:0}}
-.st-key-section_body_dashboard [data-testid="stHtml"] > small {display:block}
+$calm .ratio-strip {gap:16px}
+$calm .ratio-strip div {padding:0;border:0}
+$calm [data-testid="stExpander"] .ei-card :is(.ei-grid,details) {padding:0;border:0}
+$calm [data-testid="stExpander"] .ei-card details {margin-top:16px}
+$calm [data-testid="stExpander"] .ei-factors {grid-template-columns:repeat(6,minmax(0,1fr))}
+$calm .report-summary p {margin:0 0 4px}
+$calm .st-key-pillar_matrix h3 {padding:0 0 12px}
+$calm .case-column:first-child .case-group:first-child {padding-top:0}
+$calm .case-column:last-child .case-group:last-child {padding-bottom:0}
+@media(min-width:768px) {$calm .case-column .case-group:first-child {padding-top:0}}
+$calm [data-testid="stHtml"] > small {display:block}
 .st-key-forensic_metrics [data-testid="stHorizontalBlock"] {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
 .st-key-forensic_metrics [data-testid="stColumn"] {width:100%;min-width:0}
 .st-key-forensic_metrics [data-testid="stVerticalBlock"] {gap:4px}
+.stApp h3.pillar-title {margin:0;padding:0}
+.estimate-head {display:flex;flex-direction:column;gap:4px;padding:16px}
+.ei-card .estimate-head small {margin:0}
+.estimate-head strong {font-size:28px;line-height:32px;font-weight:600}
+.blend {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.blend small {display:block;margin-bottom:4px;color:var(--muted)}
+.blend strong {display:block;font-size:20px;line-height:28px;overflow-wrap:anywhere}
+.stApp .st-key-pillar_blend {gap:12px}
+.stApp .st-key-pillar_peers {gap:8px}
+.market-note {font-size:14px;line-height:20px}
 .health-groups {display:flex;flex-wrap:wrap;gap:4px 24px;font-size:14px;line-height:20px;color:var(--muted)}
 
-/* Overview type: 28 hero, 20 title, 14 body, 12 caption. Weights 400 and 600. */
-.stApp .st-key-section_body_dashboard
+/* Type: 28 hero, 20 title, 14 body, 12 caption. Weights 400 and 600. */
+.stApp $calm
  :is(p,li,dd,label,.ownership-summary,.report-summary,.thesis,.quote-ticker,.quote-figures b) {font-size:14px;line-height:20px}
-.stApp .st-key-section_body_dashboard [data-testid="stCaptionContainer"] :is(p,a) {font-size:12px;line-height:16px}
+.stApp $calm [data-testid="stCaptionContainer"] :is(p,a) {font-size:12px;line-height:16px}
 /* Popovers open outside .stApp, and only the Overview uses them. */
 body [data-testid="stPopoverBody"] :is(p,li,dd,h5,strong,b,button,[data-testid="stHtml"],[data-testid="stText"]) {font-size:14px;line-height:20px}
 body [data-testid="stPopoverBody"] :is(strong,b,dd,h5,button p) {font-weight:600}
 body [data-testid="stPopoverBody"] :is([data-testid="stCaptionContainer"] p,small) {font-size:12px;line-height:16px}
-.stApp .st-key-section_body_dashboard .quote-name strong {font-size:20px;line-height:28px}
-.stApp .st-key-section_body_dashboard :is(.quote-ticker,.quote-figures) {line-height:28px}
-.stApp .st-key-section_body_dashboard [data-testid="stMetricValue"],
-.stApp .st-key-section_body_dashboard [data-testid="stMetricValue"] p {font-size:20px;line-height:28px}
-.stApp .st-key-section_body_dashboard [data-testid="stMetricLabel"] p {font-size:12px;line-height:16px}
-.stApp :is(.st-key-section_body_dashboard,.st-key-command_dock,.st-key-brand_header) button p,
+.stApp $calm .quote-name strong {font-size:20px;line-height:28px}
+.stApp $calm :is(.quote-ticker,.quote-figures) {line-height:28px}
+.stApp $calm [data-testid="stMetricValue"],
+.stApp $calm [data-testid="stMetricValue"] p {font-size:20px;line-height:28px}
+.stApp $calm [data-testid="stMetricLabel"] p {font-size:12px;line-height:16px}
+.stApp :is($calm,.st-key-command_dock,.st-key-brand_header) button p,
 .st-key-research_sections button:is([kind="segmented_controlActive"],[aria-checked="true"],[aria-pressed="true"]) p,
-.stApp .st-key-section_body_dashboard [data-testid="stExpander"] summary p,
-.st-key-section_body_dashboard .tag {font-weight:600}
-.st-key-section_body_dashboard .ei-card summary {font-weight:400}
+.stApp $calm [data-testid="stExpander"] summary p,
+$calm .tag {font-weight:600}
+$calm .ei-card summary {font-weight:400}
 /* Phones zoom the page when a focused field is smaller than 16px. */
 @media(min-width:768px) {.st-key-security_field input {font-size:14px}}
 @media(max-width:767px) {
- .st-key-section_body_dashboard [data-testid="stExpander"] .ei-factors {grid-template-columns:repeat(2,minmax(0,1fr))}
- .st-key-section_body_dashboard [data-testid="stExpander"] [data-testid="stColumn"] {flex:1 1 100%;min-width:100%}
- .st-key-section_body_dashboard .st-key-forensic_metrics [data-testid="stHorizontalBlock"] {grid-template-columns:repeat(2,minmax(0,1fr))}
- .st-key-section_body_dashboard [data-testid="stExpander"] :is(.st-key-forensic_metrics,.st-key-telemetry) [data-testid="stColumn"] {min-width:0}
- .st-key-section_body_dashboard .ei-card :is(td,th) {padding:4px}
- .st-key-section_body_dashboard .ei-card :is(td,th):first-child {padding-left:0}
+ $calm [data-testid="stExpander"] .ei-factors {grid-template-columns:repeat(2,minmax(0,1fr))}
+ $calm [data-testid="stExpander"] [data-testid="stColumn"] {flex:1 1 100%;min-width:100%}
+ $calm .st-key-forensic_metrics [data-testid="stHorizontalBlock"] {grid-template-columns:repeat(2,minmax(0,1fr))}
+ $calm [data-testid="stExpander"] :is(.st-key-forensic_metrics,.st-key-telemetry) [data-testid="stColumn"] {min-width:0}
+ .st-key-pillar_assumptions [data-testid="stHorizontalBlock"] {gap:8px}
+ $calm .ei-card :is(td,th) {padding:4px}
+ $calm .ei-card :is(td,th):first-child {padding-left:0}
 }
 
 /* Scrollbars */
@@ -608,7 +614,7 @@ html,.stApp [data-testid="stMain"] {scroll-behavior:smooth}
 }
 </style>
 """).substitute(
-    THEME, history_widths="\n".join(f".st-key-foreign_history_{n} {{--history-width:{80 + n * 52}px}}" for n in range(1, 9)),
+    THEME, calm=":is(.st-key-section_body_dashboard,.st-key-section_body_balance)", history_widths="\n".join(f".st-key-foreign_history_{n} {{--history-width:{80 + n * 52}px}}" for n in range(1, 9)),
     tab_positions="\n".join(
         f'.st-key-research_sections [role="radiogroup"]:has(> button:nth-of-type({n + 1}):is([kind="segmented_controlActive"],'
         f'[aria-checked="true"],[aria-pressed="true"]))::after {{--tab:{n}}}' for n in range(1, 5)),
@@ -982,7 +988,7 @@ def valuation_note(valuation, money):
         details.append("Typical yearly free cash flow " + money(dcf["median_3yr_fcf"]))
         details.append("Adjusted cash estimate " + money(dcf["implied_price"])
                        if dcf.get("implied_price") is not None else dcf["message"])
-    st.html(f'<small style="color:{THEME["gold"]}">{escape(warning)}<br>{escape(" · ".join(details))}</small>')
+    st.html(f'<small style="color:{THEME["text"]}">{escape(warning)}<br>{escape(" · ".join(details))}</small>')
 
 
 def upside_details(valuation, money):
@@ -1503,7 +1509,7 @@ def dcf_sensitivity(data, growth, wacc, terminal, analyst):
         x=grid["terminal_growth_labels"], y=grid["wacc_labels"],
         z=prices, zmid=data["price"], customdata=grid["upside_pct"],
         colorscale=[[0, THEME["rose"]], [.5, "#D4D4D8"], [1, THEME["emerald"]]],
-        text=labels, texttemplate="%{text}", textfont=dict(color=THEME["canvas"], size=14),
+        text=labels, texttemplate="%{text}", textfont=dict(color=THEME["canvas"], size=12),
         hovertemplate=("Required return %{y} · Yearly growth from year 5 %{x}<br>Implied price %{text}"
                        "<br>Upside / downside %{customdata:+.2f}%<extra></extra>"),
         hoverongaps=False, showscale=False, xgap=3, ygap=3,
@@ -1518,17 +1524,13 @@ def dcf_sensitivity(data, growth, wacc, terminal, analyst):
         font=dict(color=THEME["muted"], family=CHART_FONT, size=12),
         hoverlabel=dict(bgcolor=THEME["card_hover"], font_color=THEME["text"]),
         xaxis=dict(title="Long-term growth", type="category", fixedrange=True),
-        yaxis=dict(title="Required return", type="category", autorange="reversed", fixedrange=True),
-        height=380, margin=dict(l=85, r=12, t=12, b=70),
+        yaxis=dict(title=dict(text="Required return", standoff=4), type="category", autorange="reversed", fixedrange=True),
+        height=380, margin=dict(l=64, r=4, t=12, b=70),
     )
     st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False})
-    with st.expander("How we estimate future cash"):
-        st.write(f"First-year growth is capped at {growth_ceiling(data):z.0%}. "
-                 "It moves in four equal steps to the long-term rate by year 5.")
-        st.write("We work out what future cash is worth today, add cash on hand, "
-                 "subtract debt and divide by the number of shares.")
-        st.caption("A higher required return lowers the estimate. "
-                   "Smaller or riskier companies usually need a higher return.")
+    st.caption(f"First-year growth is capped at {growth_ceiling(data):z.0%} and moves in four equal steps to the long-term rate by year 5. "
+               "We work out what future cash is worth today, add cash on hand, subtract debt and divide by the number of shares. "
+               "A higher required return lowers the estimate. Smaller or riskier companies usually need a higher return.")
 
 
 def analyst_safety(fair, currency):
@@ -1553,28 +1555,31 @@ def apply_preset(prefix, presets):
         st.session_state[prefix + key] = round(rate * 100, 8)
 
 
-def comparison_card(valuation, currency, label="Base Case estimate"):
-    price, fair = valuation["price"], valuation["fair"]
+def comparison_card(valuation, currency, label="Estimated fair value", rule=""):
+    """The estimate and its gap to today's price, above the 52-week rule. The quote bar carries the price."""
     gap = valuation["valuation_gap_pct"]
-    color = classify_valuation(valuation["upside"])["color"]
-    direction = "upside" if gap > 0 else "downside" if gap < 0 else "at fair value"
-
-    def bar(label, value, fill):
-        width = 100 * value / max(price, fair)
-        return f"""
-        <div style="display:flex;justify-content:space-between;gap:12px;align-items:baseline">
-          <span>{label}</span><strong style="font-size:20px">{escape(starter_price(value, currency))}</strong>
-        </div>
-        <div style="background:{THEME['card_hover']};border-radius:4px;margin:8px 0 16px">
-          <div style="height:8px;border-radius:4px;background:{fill};width:{width:z.3f}%"></div>
-        </div>"""
-
+    change = ""
+    if gap is not None:
+        direction = "upside" if gap > 0 else "downside" if gap < 0 else "at fair value"
+        change = f'<b style="color:{valuation_color(valuation["upside"])}">{signed_percent(100 * gap)} {direction}</b>'
     st.html(f"""
-    <div class="compare-card">
-      {bar("Today's Price", price, THEME["steel"])}
-      {bar(label, fair, THEME["gold"])}
-      <strong style="color:{color};font-size:16px">{signed_percent(100 * (gap))} {direction}</strong>
-    </div>""")
+    <section class="ei-card" aria-label="{escape(label)}">
+      <div class="estimate-head"><small>{escape(label)}</small>
+        <strong>{escape(starter_price(valuation["fair"], currency))}</strong>{change}
+        <small>{escape(valuation["agreement_level"] or "")}</small></div>{rule}
+    </section>""")
+
+
+def blend_html(valuation, currency, analyst):
+    """Each model's value with its weight, in the wording and precision of blend_lines."""
+    weights, inputs = blend_lines(valuation, currency, exact=analyst)
+    weights = weights.removeprefix("Effective weights").strip().split("   /   ")
+    inputs = inputs.removeprefix("Inputs").strip().split("   ·   ")
+    cells = ""
+    for weight, value in zip(weights, inputs):
+        name, _, share = weight.partition(" ")
+        cells += f'<div><small>{escape(name)} · {escape(share)} weight</small><strong>{escape(value.partition(" ")[2])}</strong></div>'
+    return f'<div class="blend">{cells}</div>'
 
 
 def valuation_sensitivity(data, analyst):
@@ -1583,100 +1588,99 @@ def valuation_sensitivity(data, analyst):
     valuation = data["headline"]
     currency = data.get("currency")
     result = valuation["dcf"]
-    valuation_note(valuation, lambda value: starter_price(value, currency))
-    weights, inputs = blend_lines(valuation, currency, exact=analyst)
     custom = rates is not None and any(abs(a - b) > 1e-8 for a, b in zip(rates, default_dcf_rates(data)))
-    if rule := value_rule_html(data, "Your custom estimate" if custom else "Estimated fair value"):
-        st.html(f'<div class="rule-box">{rule}</div>')
-    st.text(weights)
-    st.text(inputs)
-    for line in (dcf_inputs_line(data, result), capex_note(data, result)):
-        if line:
-            st.caption(_currency_text(line))
-    for note in valuation["weight_notes"] + valuation["dcf_flags"]:
-        st.caption(note)
-    if valuation["divergence_note"]:
-        st.info(valuation["divergence_note"])
-    if valuation["reduced_comps"] or not valuation["components"][1]["value"]:
-        st.caption(valuation["components"][1]["note"])
+    label = "Your custom estimate" if custom else "Estimated fair value"
+    financial = is_financial(data.get("sector"), data.get("industry"))
     # Keep the controls available if a manual rate temporarily wipes out equity.
-    if result["status"] != "ok" and (is_financial(data.get("sector"), data.get("industry"))
-                                     or run_forward_dcf(data)["status"] != "ok"):
-        if is_financial(data.get("sector"), data.get("industry")):
-            reason = "For financial firms, lending and borrowing are part of daily business, so we use earnings instead of cash flow."
-        elif (forward_fcf(data) or 0) <= 0:
-            reason = "Without positive free cash flow to project, we use expected earnings instead."
-        else:
-            reason = result["message"] + " We use earnings when available."
-        st.caption(reason + " These scenarios are separate from the blended fair value.")
-        for col, label in zip(st.columns(3), ("Bear", "Base", "Bull")):
-            col.metric(label, starter_price(valuation["cases"].get(label), currency), border=True)
-        if valuation["fair"] is None:
+    adjustable = result["status"] == "ok" or not (financial or run_forward_dcf(data)["status"] != "ok")
+    with st.container(key="valuation_estimate", gap="small"):
+        valuation_note(valuation, lambda value: starter_price(value, currency))
+        rule = value_rule_html(data, label, amounts=False)
+        if valuation["fair"] is not None:
+            comparison_card(valuation, currency, label, rule)
+        elif rule:
+            st.html(f'<section class="ei-card">{rule}</section>')
+        if valuation["fair"] is None and not adjustable:
             st.info("There is not enough information to estimate a fair price.")
-        return
+    if adjustable:
+        with st.container(key="pillar_assumptions", gap="small"):
+            assumption_controls(data, valuation, currency)
+    with st.container(key="pillar_blend", gap="small"):
+        st.html('<h3 class="pillar-title">How the estimate is built</h3>')
+        st.html(blend_html(valuation, currency, analyst))
+        if valuation["divergence_note"]:
+            st.markdown(_currency_text(valuation["divergence_note"]))
+        notes = [capex_note(data, result), *valuation["weight_notes"], *valuation["dcf_flags"]]
+        if valuation["reduced_comps"] or not valuation["components"][1]["value"]:
+            notes.append(valuation["components"][1]["note"])
+        for note in filter(None, notes):
+            st.caption(_currency_text(note))
+        if not adjustable:
+            if financial:
+                reason = "For financial firms, lending and borrowing are part of daily business, so we use earnings instead of cash flow."
+            elif (forward_fcf(data) or 0) <= 0:
+                reason = "Without positive free cash flow to project, we use expected earnings instead."
+            else:
+                reason = result["message"] + " We use earnings when available."
+            st.caption(reason + " These scenarios are separate from the blended fair value.")
+            with st.container(key="case_metrics"):
+                for col, case in zip(st.columns(3), ("Bear", "Base", "Bull")):
+                    col.metric(case, starter_price(valuation["cases"].get(case), currency))
+            return
+        with st.expander("10-year math and advanced settings"):
+            growth, wacc, terminal = valuation["rates"]
+            st.slider("Long-term growth", 2.5, 3., step=.05, format="%.2f%%", key=data["ticker"] + "_forward_terminal")
+            if result["status"] != "ok":
+                st.info(result["message"])
+                return
+            st.caption(_currency_text(dcf_inputs_line(data, result)))
+            analyst_safety(valuation["fair"], currency)
+            projection_details(data, result, analyst, growth, wacc, terminal)
 
-    prefix = data["ticker"] + "_forward_"
+
+def assumption_controls(data, valuation, currency):
+    """Presets and sliders. The estimate they change sits directly above."""
+    prefix, result = data["ticker"] + "_forward_", valuation["dcf"]
     presets = preset_rates(data)
-    growth, wacc, terminal = valuation["rates"]
     active = next((name for name, rates in presets.items()
                    if all(abs(a-b) < 1e-8 for a, b in zip(rates, valuation["rates"]))), None)
+    st.html('<h3 class="pillar-title">Test the assumptions</h3>')
     st.session_state[prefix + "preset"] = active
     st.segmented_control("Choose assumptions", list(presets), key=prefix + "preset",
                          on_change=apply_preset, args=(prefix, presets), width="stretch",
                          label_visibility="collapsed")
     for key, rate in zip(("growth", "wacc", "terminal"), valuation["rates"]):
         st.session_state[prefix + key] = round(rate * 100, 8)
-    controls, comparison = st.columns(2, gap="large")
-    with controls:
+    left, right = st.columns(2, gap="large")
+    with left:
         st.slider("Cash growth in year 1", -8., round(growth_ceiling(data)*100, 2),
                   step=.01, format="%.2f%%", key=prefix + "growth")
         st.caption("Growth moves toward the long-term rate each year until year 5.")
-        st.slider("Your Target Return (Risk Level)", round(wacc_floor(data)*100, 2), 12.5,
+    with right:
+        st.slider("Your target return (risk level)", round(wacc_floor(data)*100, 2), 12.5,
                   step=.01, format="%.2f%%", key=prefix + "wacc")
         st.caption("Higher target return = you demand a cheaper price today.")
-    with comparison:
-        if result["status"] == "ok" and valuation["fair"] is not None:
-            comparison_card(valuation, currency, "Base Case estimate" if active == "Base Case" else "Your custom estimate")
-            st.caption(valuation["agreement_level"])
-        else:
-            st.info(result.get("message") or "No fair value available for these settings.")
+    if result["status"] != "ok" or valuation["fair"] is None:
+        st.info(result.get("message") or "No fair value available for these settings.")
 
     implied = solve_implied_growth_rate(data)
-    price = escape(starter_price(valuation["price"], currency))
     if implied is None:
         message = "Today’s price falls outside the model’s −10% to +45% annual growth range."
     else:
         trend = "shrink" if implied < 0 else "grow"
-        message = (f"At today’s price of {price}, the base cash-flow model implies cash profits "
-                   f"would {trend} about {abs(implied):z.1%} in year 1.")
-    st.html(f'<div class="note">'
-            f'<strong>What the market is pricing in:</strong> {message}</div>')
-
-    with st.expander("Full 10-Year Math & Advanced Settings"):
-        st.slider("Long-term growth", 2.5, 3., step=.05, format="%.2f%%", key=prefix + "terminal")
-        if result["status"] != "ok":
-            st.info(result["message"])
-            return
-        analyst_safety(valuation["fair"], currency)
-        st.caption(f'Value from future cash alone · {starter_price(result["implied_price"], currency)}')
-        projection_details(data, result, analyst, growth, wacc, terminal)
+        message = f"The base cash-flow model implies cash profits would {trend} about {abs(implied):z.1%} in year 1."
+    st.html(f'<div class="market-note"><b>What the market is pricing in</b> · {message}</div>')
 
 
 def projection_details(data, result, analyst, growth, wacc, terminal):
     currency = data["currency"]
-    with st.container():
-        st.markdown(f"**What belongs to shareholders** · {currency}")
-        with st.container(border=True):
-            for col, (label, key) in zip(st.columns(4), (
-                    ("Business value", "enterprise_value"), ("+ Cash", "total_cash"),
-                    ("− Total Debt", "total_debt"), ("= Value for shareholders", "equity_value"))):
-                col.caption(label)
-                col.markdown(f"**{dcf_money(result[key], currency, abbreviated=True)}**")
+    st.markdown(f"**What belongs to shareholders** · {currency}")
+    kpi_rows([(label, dcf_money(result[key], currency, abbreviated=True)) for label, key in (
+        ("Business value", "enterprise_value"), ("+ Cash", "total_cash"),
+        ("− Total debt", "total_debt"), ("= Value for shareholders", "equity_value"))])
 
-    st.markdown("**10-Year Projected Cash Flow**")
+    st.markdown("**10-year projected cash flow**")
     with st.container():
-        period = "Historical median" if result.get("normalized") else "Trailing 12 months" if data.get("ttm_fcf") else "Latest fiscal year"
-        st.caption(f"{period} · Base free cash flow · {fmt_signed_currency(result['base_fcf'], currency)}")
         frame = result["projections"].copy()
         for column in ("Projected FCF", "Present Value of FCF"):
             frame[column] = frame[column].map(lambda v: fmt_signed_currency(v, currency))
@@ -2137,9 +2141,9 @@ def customize_peers(ticker, automatic=()):
     if input_key not in st.session_state or st.session_state.get(shown_key) != current:
         st.session_state[input_key] = ", ".join(current)
         st.session_state[shown_key] = current
-    with st.form(key=f"peer_form_{ticker}", enter_to_submit=True):
+    with st.form(key=f"peer_form_{ticker}", enter_to_submit=True, border=False):
         field, left, right = st.columns([4, 1, 1], vertical_alignment="bottom")
-        text = field.text_input("Edit peers (up to four tickers, comma-separated)", key=input_key,
+        text = field.text_input("Up to four tickers, separated by commas", key=input_key,
                                 help="Your list replaces the automatic peers. Reset restores them.")
         apply = left.form_submit_button("Apply", width="stretch")
         reset = right.form_submit_button("Reset", width="stretch")
@@ -2172,30 +2176,35 @@ def peer_screen_note(data, rows, columns, analyst):
 
 
 def peer_comparison(data, report, analyst):
+    with st.container(key="pillar_peers", gap="small"):
+        _peer_sections(data, report, analyst)
+
+
+def _peer_sections(data, report, analyst):
     rows, columns, winners = rival_scorecard(data)
-    with st.container(border=True, key="panel_peers"):
-        st.subheader("Peer Snapshot")
-        custom = st.session_state.get(f"custom_peers_{data['ticker']}", [])
-        if custom:
-            loaded = [r["Ticker"] for r in rows[1:]]
-            if loaded:
-                st.html(f'<span class="peer-badge">Showing custom peers: {escape(", ".join(loaded))}</span>')
-            problems = data.get("peer_problems") or {}
-            for symbol in custom:
-                if symbol not in loaded:
-                    st.warning(problems.get(symbol) or f"Could not load data for '{symbol}'.")
-        if data.get("peer_note") and data.get("peer_confidence") != "unavailable":
-            st.caption(data["peer_note"] + ("" if custom else " Edit peers below."))
+    st.html('<h3 class="pillar-title">Peer snapshot</h3>')
+    st.markdown(_currency_text(peer_snapshot(rows, columns)))
+    custom = st.session_state.get(f"custom_peers_{data['ticker']}", [])
+    if custom:
+        loaded = [r["Ticker"] for r in rows[1:]]
+        if loaded:
+            st.caption(f"Showing custom peers: {', '.join(loaded)}")
+        problems = data.get("peer_problems") or {}
+        for symbol in custom:
+            if symbol not in loaded:
+                st.warning(problems.get(symbol) or f"Could not load data for '{symbol}'.")
+    if data.get("peer_note") and data.get("peer_confidence") != "unavailable":
+        st.caption(data["peer_note"] + ("" if custom else " Edit peers below."))
+    with st.expander("Peer comparison table"):
+        st.html(rival_table(rows, columns, winners))
+        st.caption("Select a ticker to open its brief · Bold marks the best values · "
+                   "Growth is the latest quarter vs. a year earlier · P/E is trailing")
+        if note := peer_screen_note(data, rows, columns, analyst):
+            st.caption(note)
+        if note := reit_note(data):
+            st.caption(note)
+    with st.expander("Edit peers"):
         customize_peers(data["ticker"], [] if custom else [r["Ticker"] for r in rows[1:]])
-        st.write(peer_snapshot(rows, columns))
-        with st.expander("Peer comparison table"):
-            st.html(rival_table(rows, columns, winners))
-            st.caption("Select a ticker to open its brief · Green marks the best values · "
-                       "Growth is the latest quarter vs. a year earlier · P/E is trailing")
-            if note := peer_screen_note(data, rows, columns, analyst):
-                st.caption(note)
-            if note := reit_note(data):
-                st.caption(note)
     with st.expander("Peer scorecard"):
         table(pd.DataFrame(report["qualitative_story"]["peer_takeaway"]["scorecard_rows"]), hide_empty=True)
         fig = go.Figure()
@@ -2223,13 +2232,13 @@ def peer_comparison(data, report, analyst):
                              range=[min(xs) - pad, max(xs) + pad])
             fig.update_yaxes(range=[min(0, min(t.y[0] for t in fig.data) - 3), 65], ticksuffix="x")
             basis = "return on assets" if bank else "annual margins"
-            chart(fig, f"Peer Comparison · {data['ticker']} vs. peers · {basis}", "Forward P/E")
+            chart(fig, f"{data['ticker']} vs. peers · {basis}", "Forward P/E", title_size=14)
             if off_scale:
                 st.caption("Above 65x · " + " · ".join(off_scale))
         else:
             st.caption("Peer comparison unavailable.")
         if report["quadrant"] != "Unclassified":
-            st.write(report["quadrant"])
+            st.markdown(f"**Position among peers** · {report['quadrant']}")
         details = data["peers"].drop(columns=["industryKey", "financial_institution"], errors="ignore")
         if bank:
             details = details.drop(columns=["Operating Margin (%)", "Debt / Equity"], errors="ignore")
@@ -2999,7 +3008,7 @@ def main():
         )
         st.session_state["last_section"] = section
         icon, subtitle = sections[section]
-        if section != "Overview":  # The company name opens this page, and the tab already names it.
+        if section not in ("Overview", "Valuation & Peers"):  # These open with the company name. The tab already names them.
             with st.container(key=f"section_heading_{icon}"):
                 st.markdown(f"**{section}** {subtitle}")
     # Clear the prior section before a slow provider can leave stale cards under the new title.
