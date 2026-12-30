@@ -2889,6 +2889,17 @@ def fii_fixtures():
         result = fii.get_fii_summary("ABC", 100)
         assert [r["ownership_percent"] for r in result["history"]] == [5, 6]
         assert result["fii_ownership_percent"] == 6 and result["qoq_net_shares_change"] == 1
+        # When the withheld holdings return, they are neither new buying nor part of the net flow.
+        for quarter, shares in (("2024Q1", 0), ("2024Q2", 50)):
+            filings["0000000999", quarter][filed] = (False, "Withheld Bank", info, {"A": ["Company", shares, shares]})
+        with fii.closing(fii.sqlite3.connect(fii.DB_PATH)) as db:
+            fii._save(db, periods, filings, set())
+        result = fii.get_fii_summary("ABC", 100)
+        assert result["qoq_net_shares_change"] == 1 and result["funds_buying_count"] == 1
+        assert result["fii_ownership_percent"] == 56
+        returned = next(h for h in result["top_holders"] if h["name"] == "Withheld Bank")
+        assert returned["action_type"] is None and fii.holder_action(returned)[0] == "No comparison"
+        filings["0000000999", "2024Q2"][filed] = (False, "Withheld Bank", info, {"A": ["Company", 0, 0]})
         filings["0000000123", "2024Q2"] = {filed: (False, "Fund", info, {"A": ["Company", 0, 0]})}
         with fii.closing(fii.sqlite3.connect(fii.DB_PATH)) as db:
             fii._save(db, periods, filings, set())

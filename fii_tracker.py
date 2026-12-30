@@ -282,7 +282,9 @@ def _quarter_holders(db, cusip, q):
     previous = _previous(q)
     active_filers_in_q = {r[0] for r in db.execute(
         "SELECT DISTINCT institution_cik FROM fii_holdings WHERE report_quarter=? AND shares_held>0", (q,))}
-    prior_filers = {r[0] for r in db.execute("SELECT cik FROM reports WHERE quarter=?", (previous,))}
+    # A withheld report has no visible holdings, so its fund's next report is not all new buying.
+    prior_filers = {r[0] for r in db.execute(
+        "SELECT DISTINCT institution_cik FROM fii_holdings WHERE report_quarter=? AND shares_held>0", (previous,))}
     positions = {q: {}, previous: {}}
     for row in db.execute("""SELECT h.*,i.name,i.country_name FROM fii_holdings h
             JOIN institutions i ON i.cik=h.institution_cik
