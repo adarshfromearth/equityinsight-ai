@@ -215,7 +215,7 @@ class LayoutTests(unittest.TestCase):
                 app.run()
                 # Each tab opens with the company name instead of a section heading.
                 opening = {"Financials": "Revenue and profit", "Valuation & Peers": "Peer snapshot",
-                           "Filings & Earnings": "Latest earnings", "Sales & Ratios": "Where every $1.00 of sales goes"}[section]
+                           "Filings & Earnings": "Latest earnings", "Sales & Ownership": "Where every $1.00 of sales goes"}[section]
                 self.assertIn(opening, "".join(str(block.proto) for block in app.get("html")))
             ui.cached_business_signals.clear()
         self.assertFalse(app.exception, app.exception)
@@ -224,24 +224,24 @@ class LayoutTests(unittest.TestCase):
     def test_four_pillars_lead_and_details_are_closed(self):
         app = self.page()
         body = "".join(str(block.proto) for block in app.get("html"))
-        order = [body.index(text) for text in ("Verdict and valuation", "Business quality", "case-panel", "Smart money verdict",
+        order = [body.index(text) for text in ("Verdict and valuation", "Executive thesis", "report-summary", "Business quality", "case-panel", "Smart money verdict",
                                                "Details behind the verdict", "Executive Scorecard")]
         self.assertEqual(order, sorted(order))
         self.assertIn("Rubin architecture", body)
         self.assertIn("Institutions hold 66.5% of shares", body)
         labels = [box.label for box in app.expander]
-        for label in ("Executive thesis", "Scorecard and fair value", "Financial health and cash flow", "Latest news", "Key drivers"):
+        for label in ("My note", "Scorecard and fair value", "Financial health and cash flow", "Latest news", "Key drivers"):
             self.assertTrue(any(name.startswith(label) for name in labels), (label, labels))
         self.assertFalse([box.label for box in app.expander if box.proto.expanded])
 
     def test_every_tab_draws(self):
-        for section in ("Financials", "Valuation & Peers", "Filings & Earnings", "Sales & Ratios"):
+        for section in ("Financials", "Valuation & Peers", "Filings & Earnings", "Sales & Ownership"):
             with self.subTest(section=section):
                 self.assertFalse([box.label for box in self.page(section).expander if box.proto.expanded])
         # One period control drives the chart and the statements, which stay closed until asked for.
         labels = [box.label for box in self.page("Financials").expander]
         self.assertEqual(labels, ["Financial statements", "Piotroski financial health checklist"])
-        app = self.page("Sales & Ratios", "Funds · quarterly")
+        app = self.page("Sales & Ownership", "Funds · quarterly")
         self.assertIn("Blackrock Inc.", "".join(str(block.proto) for block in app.get("html")))
 
 

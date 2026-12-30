@@ -718,7 +718,10 @@ def test_fair_value_rule():
         mark = fair_value_rule(sample(150, fair))["fair"]
         assert (mark["value"], mark["position"], mark["side"]) == (fair, position, side)
         note = {-1: "below 52W low", 1: "above 52W high"}.get(side, "")
-        assert mark["note"] == note and note in ui.value_rule_html(sample(150, fair))
+        shown = {99: "1.0% below 52W low", 5000: "2,400.0% above 52W high"}.get(fair, "")
+        html = ui.value_rule_html(sample(150, fair))
+        assert mark["note"] == note and html.count(shown or "52W low") == (2 if shown else 1), html
+    assert "under 0.1% above 52W high" in ui.value_rule_html(sample(150, 200.01))
     for bad in (None, math.nan, math.inf, 0, -5):
         html = ui.value_rule_html(sample(150, bad))
         assert "Estimated fair value not available" in html and html.count("left:calc") == 1
@@ -1544,7 +1547,7 @@ def check_sections(data):
     def page():
         import main
         main.main()
-    for section in ("Overview", "Financials", "Valuation & Peers", "Filings & Earnings", "Sales & Ratios"):
+    for section in ("Overview", "Financials", "Valuation & Peers", "Filings & Earnings", "Sales & Ownership"):
         with ExitStack() as stack:
             stack.enter_context(patch.object(ui, "snapshot", return_value=data))
             stack.enter_context(patch.object(ui, "cached_insider_filings", return_value=dict(error="SEC data unavailable.")))
@@ -1558,7 +1561,7 @@ def check_sections(data):
             app.session_state["research_section"] = section  # Opening a ticker always starts on Overview.
             app.run()
             opening = {"Overview": "Verdict and valuation", "Financials": "Revenue and profit",
-                       "Valuation & Peers": "Peer snapshot", "Filings & Earnings": "Latest earnings", "Sales & Ratios": "Core ratios"}[section]
+                       "Valuation & Peers": "Peer snapshot", "Filings & Earnings": "Latest earnings", "Sales & Ownership": "Smart money verdict"}[section]
             # Each tab opens with the company name instead of a section heading.
             assert any(opening in str(block.proto) for block in [*app.get("html"), *app.markdown]), section
         assert not app.exception, (data["ticker"], section, app.exception)

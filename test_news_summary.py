@@ -61,6 +61,8 @@ class NewsTests(unittest.TestCase):
             ui.session_state = {}
             generate.return_value = dict(tone="Mixed", bullets=["<example>"], coverage_note="Preview")
             ui.button.return_value = False
+            main.latest_news("A", [])
+            ui.button.assert_not_called()  # Nothing to summarize, so no button.
             main.latest_news("A", rows)
             generate.assert_not_called()
             for click in (True, False, True):

@@ -47,15 +47,20 @@ from data_fetcher import get_stock_data, is_financial, number
 
 THEME = {
     "canvas": "#141415",
-    "card": "#19191B",
-    "card_hover": "#232325",
-    "line": "#2C2C2F",
-    "line_strong": "#47474B",
-    # Gold is the only accent: primary actions, the active tab, the logo and the fair value marker.
+    # Cards sit one slate step above the page, so sections read as surfaces without extra boxes.
+    # .streamlit/config.toml repeats card and line for Streamlit's own widgets.
+    "card": "#1B1F26",
+    "card_hover": "#262C35",
+    "line": "#303743",
+    "line_strong": "#4C5666",
+    # Gold is the only accent: primary actions, the selected tab or ticker, the logo and the fair value marker.
     "action": "#E5B966",
     "gold": "#E5B966",
     "emerald": "#34D399",
     "rose": "#F87171",
+    # Softer versions for SWOT text. At least 6.9:1 against both the page and the cards.
+    "emerald_soft": "#5FC9A0",
+    "rose_soft": "#EB8F8F",
     "steel": "#8E98A6",
     "text": "#EDEDED",
     "muted": "#A1A1A6",
@@ -76,6 +81,7 @@ def valuation_color(upside):
 
 STYLE = Template("""
 <style>
+@import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Serif:wght@400&display=swap");
 :root { $tokens }
 .stElementContainer:has([data-testid="stMarkdownContainer"] > style:only-child) {display:none}
 .stApp {
@@ -130,7 +136,6 @@ STYLE = Template("""
 .figure-row {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px 24px;font-size:14px;line-height:20px}
 .figure {font-size:14px;line-height:20px}
 .figure p {margin:4px 0 0}
-.section-note {color:var(--muted);font-size:12px;line-height:16px}
 :is(.figure-row,.figure) small {display:block;color:var(--muted);font-size:12px;line-height:16px}
 :is(.figure-row,.figure) strong {display:block}
 .figure-row strong,.figure strong {font-size:20px;line-height:28px;font-weight:600}
@@ -149,6 +154,8 @@ STYLE = Template("""
 .brief-card+.brief-card,.risk-box+.risk-box {border-top:var(--hairline)}
 .brief-card small {display:block;color:var(--muted)}
 .brief-card p {margin:4px 0 0}
+.risk-scroll {max-height:480px;overflow-y:auto;padding-right:16px}
+.risk-scroll:focus-visible {outline:2px solid var(--action);outline-offset:4px}
 .risk-box {padding:16px 0;font-size:14px;line-height:20px;overflow-wrap:anywhere}
 .risk-box:first-child {padding-top:0}
 .risk-box small {display:block;margin-bottom:4px;color:var(--muted)}
@@ -158,6 +165,7 @@ STYLE = Template("""
 .st-key-pillar_filing_changes [data-testid="stHorizontalBlock"] {gap:16px}}
 
 /* Sales and ratios */
+.sales-card,.stApp .st-key-financial_trend {background:var(--card);border:var(--hairline);border-radius:12px;padding:16px}
 .sales-card p {margin:4px 0 0;font-size:14px;line-height:20px}
 .sales-bar {margin-top:16px;display:flex;height:20px;border-radius:4px;overflow:hidden}
 .sales-bar span {box-sizing:border-box}
@@ -196,7 +204,8 @@ STYLE = Template("""
 .rival-wrap th {color:var(--muted);font-size:12px;font-weight:400}
 .rival-wrap tbody th {color:var(--text);font-size:14px;font-weight:600}
 .rival-wrap tr>:first-child {text-align:left;position:sticky;left:0;background:var(--card)}
-.rival-wrap .active>*,.rival-wrap tr.active>:first-child {background:var(--card_hover)}
+.rival-wrap .active>*,.rival-wrap tr.active>:first-child {background:color-mix(in srgb,var(--gold) 10%,var(--card))}
+.rival-wrap tbody .active>th {color:var(--gold)}
 .rival-wrap span {white-space:nowrap}
 .rival-wrap a.peer-ticker-link {color:var(--text);text-decoration:none;white-space:nowrap}
 .rival-wrap .peer-link-arrow {padding-left:4px;color:var(--muted)}
@@ -343,7 +352,6 @@ ul.kpi-tests li {font-size:14px;line-height:20px}
 .ei-card .ei-quote strong {display:block;font-size:20px;line-height:32px;color:var(--tone,var(--text))}
 .ei-card .ei-quote>div:first-child strong {font-size:28px}
 .ei-card .ei-range {margin:4px 0 0}
-.ei-card .ei-why {margin:0;padding:12px 16px;border-top:var(--hairline);font-size:14px;line-height:20px}
 .pillar-title {display:block;font-size:20px;line-height:28px;font-weight:600;margin:4px 0}
 .ei-card details {padding:12px 16px;border-top:var(--hairline);color:var(--muted);font-size:12px;line-height:16px;overflow:auto}
 .ei-card summary {cursor:pointer}
@@ -370,11 +378,13 @@ ul.kpi-tests li {font-size:14px;line-height:20px}
 .case-panel {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 32px}
 .case-group {padding:12px 0;font-size:14px;line-height:20px;overflow-wrap:anywhere}
 .case-group+.case-group {border-top:var(--hairline)}
-.case-group>strong {color:var(--text)}
+.case-bull {--tone:var(--emerald_soft)}
+.case-bear {--tone:var(--rose_soft)}
+.case-group>strong,.case-group li>b {color:var(--tone)}
 .case-group>small {margin-left:8px;font-size:14px;color:var(--muted)}
 .case-group ul {padding-left:16px;margin:8px 0 0}
 .case-group li {margin:4px 0}
-.case-group li::marker {color:var(--muted)}
+.case-group li::marker {color:var(--tone)}
 @media(max-width:767px) {
  .case-panel {grid-template-columns:minmax(0,1fr)}
  .case-column+.case-column {border-top:var(--hairline)}
@@ -485,7 +495,13 @@ $calm .ratio-strip div {padding:0;border:0}
 $calm [data-testid="stExpander"] .ei-card :is(.ei-grid,details) {padding:0;border:0}
 $calm [data-testid="stExpander"] .ei-card details {margin-top:16px}
 $calm [data-testid="stExpander"] .ei-factors {grid-template-columns:repeat(6,minmax(0,1fr))}
-$calm .report-summary p {margin:0 0 4px}
+/* The one editorial passage: serif, larger and brighter, with a gold rule instead of a card. */
+$calm .st-key-overview_thesis .report-summary {
+ max-width:920px;padding:0 0 0 16px;background:none;border:0;border-left:2px solid var(--gold);border-radius:0}
+.stApp $calm .st-key-overview_thesis .report-summary p {
+ font-family:"IBM Plex Serif",Georgia,serif;font-size:17px;line-height:28px;color:#F7F7F5}
+$calm .report-summary p {margin:0}
+$calm .report-summary small {display:block;margin-top:8px}
 $calm .st-key-pillar_matrix h3 {padding:0 0 12px}
 $calm .case-column:first-child .case-group:first-child {padding-top:0}
 $calm .case-column:last-child .case-group:last-child {padding-bottom:0}
@@ -503,7 +519,6 @@ $calm [data-testid="stHtml"] > small {display:block}
 .blend strong {display:block;font-size:20px;line-height:28px;overflow-wrap:anywhere}
 .stApp .st-key-pillar_blend {gap:12px}
 .stApp .st-key-financial_sections {gap:8px}
-.st-key-financial_trend {padding-bottom:16px}
 .stApp .st-key-pillar_peers {gap:8px}
 .market-note {font-size:14px;line-height:20px}
 .health-groups {display:flex;flex-wrap:wrap;gap:4px 24px;font-size:14px;line-height:20px;color:var(--muted)}
@@ -1200,13 +1215,15 @@ def executive_thesis(data, swot=None):
     cached = cache.get(key)
     if not isinstance(cached, dict) or cached.get("pitch_inputs") != fingerprint:
         cache.pop(key, None)
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+        st.html('<h3 class="pillar-title">Executive thesis</h3>', width="content")
+        action = st.empty()
     card = st.empty()
     status = st.empty()
     result = cache.get(key)
     polished = result is not None and result["source"] == "ai"
-    action = st.empty()
     if not polished and action.button("Sharpen Thesis with AI", icon=":material/auto_awesome:", key=f"sharpen_thesis_{ticker}_{stance}",
-                                      type="secondary", width="content"):
+                                      type="tertiary", width="content"):
         with st.spinner("Sharpening thesis..."):
             result = polish_executive_thesis(ticker, thesis, data["canonical_metrics"])
             cache[key] = dict(result, pitch_inputs=fingerprint)
@@ -1223,9 +1240,7 @@ def executive_thesis(data, swot=None):
 
 
 def verdict_card(data):
-    """Pillar 1: the stance, what the shares are worth, the gap and why."""
-    from risk_diff import _sentences
-
+    """Pillar 1: the stance, what the shares are worth and the gap. The thesis below it says why."""
     view, card = thesis_stance(data), scorecard(data)
     quote, upside = card["quote"], view["upside"]
     stance = {"BUY": THEME["emerald"], "SELL": THEME["rose"]}.get(view["stance"], THEME["text"])
@@ -1239,11 +1254,9 @@ def verdict_card(data):
     ]
     grid = "".join(f'<div><small>{label}</small><strong style="--tone:{tone}">{escape(value)}</strong>{note}</div>'
                    for label, value, tone, note in cells)
-    why = _sentences(build_executive_thesis(data, {})["thesis_text"])[0]
     return f"""
     <section class="ei-card" aria-label="Verdict and valuation">
       <div class="ei-grid ei-quote">{grid}</div>{value_rule_html(data, amounts=False)}
-      <p class="ei-why">{escape(why)}</p>
     </section>"""
 
 
@@ -1309,6 +1322,13 @@ def quote_bar(data, details=(), *, repeats=False, slot=st):
         </div>""")
 
 
+def range_gap(value, low, high):
+    """How far a value sits outside the 52-week range, such as "12.4% above 52W high"."""
+    edge, side = (high, "above 52W high") if value > high else (low, "below 52W low")
+    gap = 100 * abs(value / edge - 1)
+    return f"{'under 0.1' if gap < .05 else f'{gap:,.1f}'}% {side}"
+
+
 def value_rule_html(data, label="Estimated fair value", *, amounts=True):
     """Today's price and fair value on the 52-week range, or nothing without a usable range.
 
@@ -1327,13 +1347,16 @@ def value_rule_html(data, label="Estimated fair value", *, amounts=True):
             spoken.append(f"{name} not available")
             continue
         amount = starter_price(mark["value"], currency)
-        note = f" · {mark['note']}" if mark["note"] else ""
+        text = mark["note"]
+        if text and key == "fair":
+            text = range_gap(mark["value"], rule["low"], rule["high"])
+        note = f" · {text}" if text else ""
         left = f"calc({100 * mark['position']:.2f}% + {12 * mark['side']}px)"
         shown = f" <b>{escape(amount)}</b>" if amounts else ""
         keys += (f'<span class="{"rule-gold" if key == "fair" else ""}"><i class="rule-{key}"></i>'
                  f'{escape(name)}{shown}{note}</span>')
         marks += f'<i class="rule-{key}" style="left:{left}"></i>'
-        spoken.append(f"{name} {amount}" + (f", {mark['note']}" if mark["note"] else ""))
+        spoken.append(f"{name} {amount}" + (f", {text}" if text else ""))
     return f"""
       <div class="value-rule" role="img" aria-label="{escape('. '.join(spoken))}">
         <div class="rule-key">{keys}</div>
@@ -1408,6 +1431,8 @@ def executive(data, report, analyst, fii_summary=None):
 
     with st.container(key="overview_verdict", gap="small"):
         st.html(verdict_card(data))
+        # Filled once the news and filings are read, because the thesis names their main risk.
+        thesis = st.container(key="overview_thesis", gap="small")
         toolbar = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center")
     with st.container(key="pillar_quality", gap="small"):
         quality_card(data)
@@ -1423,6 +1448,10 @@ def executive(data, report, analyst, fii_summary=None):
         context = dict(peer_summary=peers, risk_diff_result=scan, insider_summary=insider, fii_summary=funds,
                        risk_themes=cached_risk_themes(ticker))
         swot = build_swot_analysis(data, **context)
+    with thesis:
+        executive_thesis(data, swot)
+        with st.expander("My note · This session only"):
+            thesis_note(ticker)
     with matrix:
         case_cards(swot)
         signal_note(data["business_signals"])
@@ -1443,9 +1472,6 @@ def executive(data, report, analyst, fii_summary=None):
 
     with st.container(key="pillar_details", gap="small"):
         st.html('<h3 class="module-heading">Details behind the verdict</h3>')
-        with st.expander("Executive thesis and my note"):
-            executive_thesis(data, swot)
-            thesis_note(ticker)
         with st.expander(module_label("Scorecard and fair value workings", f"Composite {scorecard(data)['composite']}")):
             st.html(scorecard_html(data, quote=False))
             valuation_popovers(valuation, data.get("currency"), metrics["stance_label"])
@@ -1713,12 +1739,12 @@ def _currency_text(value):
     return re.sub(r"(?<!\\)\$", lambda _: r"\$", str(value))
 
 
-REVENUE_BAR = "#5F636B"
-# Costs run from dark to mid grey, so the profit stands out without a verdict color.
+REVENUE_BAR = "#6F8299"
+# One muted hue per cost. Profit stays the lightest, so a thin margin is easy to find.
 SALES_COLORS = {
-    "Making the product": "#44474E", "Research & new products": REVENUE_BAR,
-    "Running the business": "#777B84", "Taxes, interest & other": "#92969F",
-    "Operating costs & taxes": REVENUE_BAR, "Profit kept": THEME["text"],
+    "Making the product": "#3F74BF", "Research & new products": "#C08A3E",
+    "Running the business": "#3AA38A", "Taxes, interest & other": "#A8669A",
+    "Operating costs & taxes": "#3F74BF", "Profit kept": THEME["text"],
 }
 
 
@@ -1801,7 +1827,7 @@ def ratio_tooltip(label, value):
                 "Cheap below 15x, pricey above 25x for similar growth.")
 
 
-def core_ratios(data, row, *, section=False):
+def core_ratios(data, row):
     ratios = core_ratio_values(data, row)
     cells = []
     for label, value in ratios:
@@ -1815,10 +1841,7 @@ def core_ratios(data, row, *, section=False):
         content = lines[0] + "".join(f"<small>{line}</small>" for line in lines[1:])
         cells.append(f'<div>{label} <span class="ratio-help" tabindex="0" aria-label="{tip}">?'
                      f'<span role="tooltip">{content}</span></span><b style="color:{color}">{display}</b></div>')
-    if section:
-        st.html(f'<h3 class="pillar-title">Core ratios</h3><small class="section-note">{escape(fiscal(row))}</small>')
-    else:
-        st.markdown("**Core ratios** · " + fiscal(row))
+    st.markdown("**Core ratios** · " + fiscal(row))
     st.html('<div class="ratio-strip">' + "".join(cells) + '</div>')
 
 
@@ -1891,8 +1914,8 @@ def trend_charts(periods, currency):
         if all(v is None for v in values):
             continue
         plotted += values
-        # Rose marks a loss. A profit is not a verdict, so it stays neutral.
-        colors = [THEME["rose"] if v is not None and v < 0 else THEME["text"] for v in values]
+        # Green is a profit and rose a loss. The sign in the label says the same.
+        colors = [THEME["rose"] if v is not None and v < 0 else THEME["emerald"] for v in values]
         labels = trend_amounts(values, unit)
         fig.add_bar(x=dates, y=values, name=name,
                     marker_color=REVENUE_BAR if name == "Revenue" else colors,
@@ -1955,10 +1978,10 @@ def news_table(rows):
 
 def latest_news(ticker, rows):
     with st.container(key="overview_news", gap="small"):
-        summarize = st.button("Summarize key takeaways", icon=":material/auto_awesome:", disabled=not rows)
         if not rows:
             st.caption("No recent headlines available.")
             return
+        summarize = st.button("Summarize key takeaways", icon=":material/auto_awesome:")
         news_takeaways(ticker, rows[:3], summarize)
         news_table(rows[:4])
         if len(rows) > 4:
@@ -2012,10 +2035,8 @@ def financials(data):
             st.caption(_currency_text("Data coverage · " + " · ".join(data["issues"])))
 
 
-def sales_and_ratios(data, report, analyst, fii_summary):
+def sales_and_ownership(data, report, analyst, fii_summary):
     sales_card(data)
-    with st.container(key="pillar_ratios", gap="small"):
-        core_ratios(data, next(iter(data["financials"]), {}), section=True)
     with st.container(key="pillar_ownership", gap="small"):
         stakeholder_moves(data["ticker"], analyst, with_ownership(fii_summary, data))
         holders = len(data["institutions"]) + len(data["funds"])
@@ -2249,10 +2270,11 @@ def _peer_sections(data, report, analyst):
                 ticker = row.get("Ticker") or "N/A"
                 if y > 65:
                     off_scale.append(f"{ticker} {y:.1f}x")
-                color = THEME["text"] if ticker == data["ticker"] else THEME["steel"]
+                active = ticker == data["ticker"]
+                color = THEME["gold" if active else "steel"]
                 fig.add_scatter(x=[x], y=[min(y, 65)], name=ticker, mode="markers+text",
-                                text=[ticker], textposition="bottom center" if y > 55 else "top center",
-                                cliponaxis=False, marker_size=12, showlegend=False,
+                                text=[f"<b>{ticker}</b>" if active else ticker], textposition="bottom center" if y > 55 else "top center",
+                                cliponaxis=False, marker_size=20 if active else 10, zorder=int(active), showlegend=False,
                                 hovertemplate=f"{ticker} · {y:.1f}x P/E<extra></extra>",
                                 marker_color=color, textfont_color=color, marker_symbol="triangle-up" if y > 65 else "circle")
         if fig.data:
@@ -2487,7 +2509,8 @@ def risk_detector(ticker, analyst):
                 excerpts.append(f'<div class="risk-box"><h4>{escape(title)}</h4>'
                                 f'<div class="risk-grid">{body}</div></div>')
             if excerpts:
-                st.html("".join(excerpts))
+                st.html('<div class="risk-scroll" role="region" tabindex="0" aria-label="Before and after filing excerpts">'
+                        + "".join(excerpts) + "</div>")
             else:
                 st.caption("No material changes detected.")
 
@@ -2690,6 +2713,12 @@ def cached_insider_filings(symbol, today):
     return insiders.insider_activity(symbol, today)
 
 
+def filing_notices(notices):
+    st.html('<div class="filing-notices">' + "".join(
+        f'<div>{escape(n["label"])} · <a target="_blank" rel="noopener noreferrer" '
+        f'href="{escape(n["filing_url"])}">{escape(n["date"])}</a></div>' for n in notices) + "</div>")
+
+
 def insider_panel(symbol, analyst, data):
     st.caption("Open-market buys and sells by executives, directors and >10% owners, from official SEC filings.")
     if data.get("error"):
@@ -2711,11 +2740,13 @@ def insider_panel(symbol, analyst, data):
         st.caption("Select a name to read the filing. A dash means no trade value was reported.")
     else:
         st.caption("No trades to display with these filters.")
-    if data["notices"]:
-        st.markdown("**Proposed sales and ownership notices**")
-        st.html('<div class="filing-notices">' + "".join(
-            f'<div>{escape(n["label"])} · <a target="_blank" rel="noopener noreferrer" '
-            f'href="{escape(n["filing_url"])}">{escape(n["date"])}</a></div>' for n in data["notices"]) + "</div>")
+    proposed = [n for n in data["notices"] if n["label"].startswith("Proposed")]
+    ownership_notices = [n for n in data["notices"] if n not in proposed]
+    if ownership_notices:
+        st.markdown("**Ownership notices**")
+        filing_notices(ownership_notices)
+    if proposed and st.toggle("Show proposed sales", key=f"proposed_{symbol}"):
+        filing_notices(proposed)
         st.caption("These filings are excluded from net activity. A proposed sale may never happen.")
     st.markdown("**How to read this**")
     st.caption("Executives often schedule sales under 10b5-1 plans to diversify or pay taxes. The label applies to the filing as a whole. "
@@ -2905,7 +2936,7 @@ def thesis_note(symbol):
     key = f"note_{symbol}"
     st.session_state.setdefault(key, st.session_state.get("thesis_notes", {}).get(symbol, ""))
     with st.form(f"thesis_{symbol}", border=False):
-        text = st.text_area("My note · This session only", key=key, max_chars=800, height=105,
+        text = st.text_area("My note", key=key, label_visibility="collapsed", max_chars=800, height=105,
                             placeholder="What would change my view?")
         with st.container(horizontal=True, vertical_alignment="center"):
             if st.form_submit_button("Save note"):
@@ -2933,7 +2964,7 @@ def explore_tab(target):
     # Signals use the original five destinations. Valuation and peers now share a section.
     st.session_state["research_section"] = {
         1: "Overview", 2: "Valuation & Peers", 3: "Valuation & Peers",
-        4: "Filings & Earnings", 5: "Sales & Ratios",
+        4: "Filings & Earnings", 5: "Sales & Ownership",
     }[target]
 
 
@@ -3003,7 +3034,7 @@ def main():
         "Financials": "bar_chart",
         "Valuation & Peers": "balance",
         "Filings & Earnings": "description",
-        "Sales & Ratios": "donut_large",
+        "Sales & Ownership": "donut_large",
     }
     if st.session_state.get(f"fund_{symbol}"):
         # Funds have a single page, so section tabs would only repeat it.
@@ -3099,9 +3130,9 @@ def render_section(section, symbol, analyst, qp_from):
         data = prepare_snapshot(data, rates=default_dcf_rates(data))
         if data["headline"].get("thin_fallback"):
             st.info(THIN_FALLBACK)
-        if section in ("Overview", "Valuation & Peers", "Sales & Ratios"):
+        if section in ("Overview", "Valuation & Peers", "Sales & Ownership"):
             report = generate_hybrid_report(symbol, data)
-    if section in ("Overview", "Sales & Ratios"):
+    if section in ("Overview", "Sales & Ownership"):
         fii_summary = cached_fii(symbol, data.get("shares_outstanding"))
     if qp_from:
         # Same-tab page navigation resets the scroll position and opens Tab 1.
@@ -3133,8 +3164,8 @@ def render_section(section, symbol, analyst, qp_from):
         earnings_panel(symbol, data.get("currency"))
         risk_detector(symbol, analyst)
         filing_trail(data, analyst)
-    elif section == "Sales & Ratios":
-        sales_and_ratios(data, report, analyst, fii_summary)
+    elif section == "Sales & Ownership":
+        sales_and_ownership(data, report, analyst, fii_summary)
     page_footer(data)
 
 
