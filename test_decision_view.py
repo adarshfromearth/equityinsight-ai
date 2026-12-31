@@ -114,6 +114,19 @@ class SignalTests(unittest.TestCase):
                 self.assertNotIn("9 million", str(result))
         self.assertTrue(all(self.gemini(dict(side_effect=ImportError), title)["points"].values()))
 
+    def test_gemini_topics_must_fit_the_quote(self):
+        launch, partner = "Nvidia unveils Rubin architecture for AI data centers", "Nvidia partners with Siemens on factory software"
+        refund = "Nvidia had a benefit of $0.26 per diluted share from IEEPA tariff refunds"
+        halted = "Nvidia halted sales of the chip it launched in May"
+        for i, quote in ((4, refund), (1, refund), (4, partner), (4, "the chip it launched in May")):
+            with self.subTest(topic=i, quote=quote):
+                reply = [dict(topic=i, quote=quote), dict(topic=5, quote=partner)]
+                result = self.gemini(dict(return_value=reply), launch, partner, refund, halted)
+                self.assertEqual(result, dict(source="gemini", points={"opportunities": [
+                    ("New partnerships", partner + ". Watch contract revenue.")]}))
+        # With nothing left, the keyword matches take over and also leave the refund out.
+        self.assertEqual(self.gemini(dict(return_value=[dict(topic=4, quote=refund)]), refund), dict(source="none", points={}))
+
     def test_only_one_place_reads_the_key(self):
         for path in Path(__file__).parent.glob("*.py"):
             if path.name.startswith("test_"):

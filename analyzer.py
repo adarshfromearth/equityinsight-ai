@@ -2030,6 +2030,13 @@ _RIVAL_MOVE = re.compile(r"\b(?:launch\w*|unveil\w*|introduc\w+|rival\w*|compet\
                          r"|challeng\w+|take on|takes on|beats?)\b", re.I)
 
 
+def _signal_match(topic, clause, context=None):
+    """Find the topic's own wording in a clause, unless the sentence around it reverses the meaning."""
+    group, pattern, _, _ = _BUSINESS_SIGNALS[topic]
+    reversal = _SETBACK if group in ("strengths", "opportunities") else _RELIEF
+    return None if reversal.search(context or clause) else re.search(rf"\b(?:{pattern})\b", clause, re.I)
+
+
 def _naming(companies):
     """Match (name, ticker) pairs: names in any case, tickers of three or more letters exactly as written."""
     from thesis_text import short_name
@@ -2070,13 +2077,11 @@ def _match_signals(data, news, own):
         if reported and not talk and rivals and rivals.search(line) and _RIVAL_MOVE.search(line) and not re.search(
                 r"\b(?:" + _BUSINESS_SIGNALS[5][1] + r")\b", line, re.I):
             return _COMPETITION
-        for i, (group, pattern, _, _) in enumerate(_BUSINESS_SIGNALS):
-            match = re.search(rf"\b(?:{pattern})\b", line, re.I)
+        for i, (group, *_) in enumerate(_BUSINESS_SIGNALS):
+            match = _signal_match(i, line)
             if not match:
                 continue
             good = group in ("strengths", "opportunities")
-            if (_SETBACK if good else _RELIEF).search(line):
-                continue
             if len(line) > _room(i) and match.end() > _room(i) - 12:
                 continue  # The cut would hide the reason this line was chosen.
             # Praise belongs to whoever acts, so the company has to come first in the sentence.
@@ -2121,8 +2126,9 @@ def _gemini_signals(key, ticker, lines):
         if type(i) is not int or not 0 <= i < len(_BUSINESS_SIGNALS) or not 15 <= len(quote) <= 85 or i in chosen:
             continue
         source = next((line for line in lines if re.search(rf"(?<!\w){re.escape(quote)}(?!\w)", line)), None)
-        # A clause that leaves out "not" or "may" would say more than its source does.
-        if source and len(_NEGATION.findall(source)) == len(_NEGATION.findall(quote)):
+        # A clause that leaves out "not" or "may" would say more than its source does. A real quote
+        # can still sit under the wrong topic, so it must also use that topic's own wording.
+        if source and len(_NEGATION.findall(source)) == len(_NEGATION.findall(quote)) and _signal_match(i, quote, source):
             chosen[i] = quote
     if reply and not chosen:
         raise ValueError("No business signal matched its source")
