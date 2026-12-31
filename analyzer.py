@@ -1438,18 +1438,21 @@ def compute_blended_fair_value(data):
     raw = number(dcf.get("implied_price"))
     warning = dcf.get("valuation_warning") or valuation_warning(data, valuation_gap_pct(price, raw))
     flagged = bool(warning or data.get("is_cashflow_outlier") or dcf.get("is_cashflow_outlier"))
-    blend = dcf_model.compute_blended_fair_value(data, raw, flagged)
+    blend = dcf_model.compute_blended_fair_value(data, raw, flagged, dcf)
     thin = (data.get("quote_source") == "finnhub" and not data.get("quote_unavailable") and not data.get("quote_saved")
             and sum(p["weight"] > 0 for p in blend["components"]) == 1)
     if data.get("quote_unavailable") or thin:
         # One surviving model would swing the verdict, so show no estimate until the quote returns.
         gap_note = QUOTE_GAP if data.get("quote_unavailable") else THIN_FALLBACK
         blank = [dict(part, value=None, weight=0, note=gap_note) for part in blend["components"]]
-        blend.update(blended_fair_value=None, upside_pct=None, components=blank, weight_notes=[], agreement_level="On hold until quote data returns")
+        blend.update(blended_fair_value=None, upside_pct=None, components=blank, weight_notes=[], split_note=None, agreement_level="On hold until quote data returns")
     fair = blend["blended_fair_value"]
     gap = valuation_gap_pct(price, fair)
     upside = blend["upside_pct"]
-    warning = warning or valuation_warning(data, gap) or (OUTLIER if blend["is_cashflow_outlier"] else None)
+    if blend["is_cashflow_outlier"]:
+        warning = warning or valuation_warning(data, gap) or OUTLIER
+    if warning and number(dcf.get("raw_dcf_fair_value", raw)) is None:
+        warning = dcf_model.no_dcf_note(data)  # Nothing was excluded, so do not blame unusual cash flow.
     model = "Blended fair value" if fair else "Valuation unavailable"
     return dict(**blend, **valuation_context(data, dcf), dcf_flags=dcf_model.dcf_flags(data, dcf), thin_fallback=thin, warning=warning, valuation_warning=warning,
                 raw_dcf_fair_value=dcf.get("raw_dcf_fair_value", raw), price=price, fair=fair, model=model, valuation_gap_pct=gap, upside=upside, cases=cases, dcf=dcf,
@@ -1592,8 +1595,12 @@ def thesis_stance(data):
     mismatch = upside is not None and quote_out_of_step(data, price)
     swing = unusual_results(data, metrics)
     # A peak year flatters fair value, so a swing blocks a BUY. It only lowers conviction elsewhere.
-    outlier = bool(mismatch or valuation.get("is_cashflow_outlier") or valuation_warning(data, valuation.get("valuation_gap_pct"))
+    # Split estimates explain a large price gap on their own, without unusual cash flow.
+    split = bool(valuation.get("split_note")) and upside is not None
+    outlier = bool(mismatch or valuation.get("is_cashflow_outlier")
+                   or (not split and valuation_warning(data, valuation.get("valuation_gap_pct")))
                    or (swing and verdict == "ATTRACTIVE"))
+    split = split and not outlier
     reason = ""
     if upside is None:
         stance, conviction = "HOLD", "Low conviction"
@@ -1601,6 +1608,10 @@ def thesis_stance(data):
     elif outlier:
         stance, conviction = "HOLD", "Low conviction"
         reason = "wait for settled prices" if mismatch else "wait for normal results"
+    elif split:
+        # Methods this far apart cannot support a call in either direction.
+        stance, conviction = "HOLD", "Low conviction"
+        reason = "estimates are widely split"
     elif verdict == "CAUTION" or (weak and verdict == "WAIT"):
         stance, conviction = "SELL", "Moderate conviction"
         if verdict == "WAIT":
@@ -1656,7 +1667,7 @@ def thesis_stance(data):
         reason = "low conviction, " + (reason or "the evidence is mixed") + (", fallback data in use" if fallback else "")
     # The label is empty only when the verdict and stance already agree at normal conviction.
     explain = stance != VERDICT_STANCE[verdict] or reason
-    return dict(stance=stance, conviction_label=conviction, verdict=verdict, upside=upside, outlier=outlier, mismatch=mismatch,
+    return dict(stance=stance, conviction_label=conviction, verdict=verdict, upside=upside, outlier=outlier, mismatch=mismatch, split=split,
                 loss=loss, shrinking=shrinking, growth=growth, financial=financial,
                 stance_label=f"Stance: {stance} — {reason}" if explain else "")
 
@@ -1690,7 +1701,7 @@ def build_executive_thesis(data, swot=None):
         amounts.pop("current_fcf", None)
     info, card = data.get("info") or {}, scorecard(data)
     text = write_thesis(data, stance=stance, conviction=conviction, verdict=view["verdict"], quality=card["factors"]["Quality"],
-                        risk_level=card["risk"], outlier=view["outlier"], mismatch=view["mismatch"], loss=loss, threats=threats,
+                        risk_level=card["risk"], outlier=view["outlier"], mismatch=view["mismatch"], split=view["split"], loss=loss, threats=threats,
                         upside=upside,
                         held=sector_unconfirmed(data))
     return dict(stance=stance, conviction_label=conviction, stance_label=view["stance_label"], upside_pct=upside,
@@ -2167,7 +2178,9 @@ def build_swot_analysis(data, peer_summary=None, risk_diff_result=None, insider_
                 and format_peer_ratio(value, key) != format_peer_ratio(typical, key))
 
     strengths, weaknesses, opportunities, threats = [], [], [], []
-    if metrics.get("is_cashflow_outlier"):
+    unusual_cash = bool(metrics.get("is_cashflow_outlier")
+                        and number((data.get("headline") or {}).get("raw_dcf_fair_value")) is not None)
+    if unusual_cash:
         threats.append(("Unusual cash flow", "A temporary cash boost could overstate the value of recurring operations."))
     scan = risk_diff_result or {}
     # Use the filing to identify a topic, never paste unedited headlines into the matrix.
@@ -2199,7 +2212,7 @@ def build_swot_analysis(data, peer_summary=None, risk_diff_result=None, insider_
                 points.append((lead, detail))
 
     # A scanned year-over-year change takes one of the two places reserved for filing themes.
-    filed = len(threats) - bool(metrics.get("is_cashflow_outlier"))
+    filed = len(threats) - unusual_cash
     extend(threats, (risk_themes or [])[:2 - filed])
 
     margin = metrics.get("Net Margin (%)")

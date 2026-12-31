@@ -17,7 +17,7 @@ from data_fetcher import fund_label, FUND_NOTICE
 from scorecard import fair_value_rule, price_returns, factor_columns, LABELS, NOTE, scorecard
 from analyzer import (blend_lines, classify_valuation, peer_is_winner, report_text, starter_price, format_peer_ratio, sales_margin, fiscal,
                       fmt_signed_currency, number, held_share)
-from dcf_model import fmt_currency, trend_amounts, peer_values
+from dcf_model import fmt_currency, trend_amounts, peer_values, WEIGHTING_RULE
 from fii_tracker import clean_institution_name, holder_action
 
 # Paper version of the dashboard palette: charcoal ink, neutral hairlines, darker tones for text on white.
@@ -578,18 +578,16 @@ def pdf(b):
         method = ("Rapid growth and losses reduce the peer weight to match consensus. "
                   if valuation["reduced_comps"] else
                   "Base weights are 40% discounted cash flow (DCF), 40% peer multiples and 20% analyst consensus. ")
-        y = text(LEFT, y, WIDTH, 46, method +
-                 "We exclude missing or nonpositive values and flagged DCF estimates, then rescale eligible weights to 100%. "
-                 "An estimate above 1.75x or below 0.57x its reference is capped at 15%, and above 2.5x or below 0.40x at 5%. "
-                 "The reference is the median of the other estimates, plus the price when fewer than three remain. "
-                 "A low DCF keeps its weight when heavy CapEx explains it.", 9)
+        y = text(LEFT, y, WIDTH, 68, method + WEIGHTING_RULE, 9)
+        if valuation["split_note"]:
+            y = text(LEFT, y+4, WIDTH, 14, valuation["split_note"], 9, True)
         raw = valuation.get("raw_dcf_fair_value")
         excluded = ([f"DCF excluded at 0% — raw estimate {starter_price(raw, d.get('currency'))}"]
                     if raw is not None and not valuation["components"][0]["value"] else [])
         for line in excluded + valuation["weight_notes"] + valuation["dcf_flags"]:
             y = text(LEFT, y+2, WIDTH, 14, line, 9)
         if valuation["divergence_note"]:
-            y = text(LEFT, y+4, WIDTH, 14, valuation["divergence_note"], 9, True)
+            y = text(LEFT, y+4, WIDTH, 26, valuation["divergence_note"], 9, True)
         return note(y+5, "These quantitative estimates rely on third-party data. Market quotes may be delayed and SEC 13F "
                     "holdings reflect past quarters. Estimates are uncertain and do not guarantee future returns.")
 

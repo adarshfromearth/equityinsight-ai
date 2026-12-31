@@ -1,0 +1,162 @@
+"""Offline checks for the inputs behind fair value: share counts, trailing cash flow, multiples and currencies."""
+import unittest
+from unittest.mock import patch
+
+import pandas as pd
+
+import analyzer
+import data_fetcher as fetch
+import dcf_model as model
+
+
+def stamp(day):
+    return int(pd.Timestamp(day, tz="UTC").timestamp())
+
+
+def company(**extra):
+    row = dict(fiscal_date="2025-12-31", revenue=1000, net_income=100, cfo=150, capex=-50, diluted_shares=20)
+    return dict(dict(ticker="ANY", price=50, market_cap=1000, shares_outstanding=20, currency="USD", financial_currency="USD",
+                     total_cash=100, total_debt=100, sector="Technology", industry="Software", peers_resolved=True,
+                     financials=[row, dict(row, fiscal_date="2024-12-31"), dict(row, fiscal_date="2023-12-31")]), **extra)
+
+
+class ShareCountTests(unittest.TestCase):
+    def test_every_share_class_counts(self):
+        # Yahoo lists 9 shares of one class, while the market value and statements cover 20.
+        one_class = company(shares_outstanding=9)
+        self.assertEqual(model.company_shares(one_class), 20)
+        self.assertEqual(model.run_forward_dcf(one_class)["implied_price"], model.run_forward_dcf(company())["implied_price"])
+        self.assertIsNone(model.valuation_warning(one_class, None))
+
+    def test_ebitda_multiples_use_every_class(self):
+        peers = [{"Ticker": "A", "EV/EBITDA": 10}]
+        value, _ = model.peer_fair_value(company(shares_outstanding=9, ttm_ebitda=100, peers=peers))
+        self.assertEqual(value, 50)
+
+    def test_listed_count_stands_without_support(self):
+        # Partners' units lift the market value, but the statements only cover the listed shares.
+        self.assertEqual(model.company_shares(company(shares_outstanding=20, market_cap=4000)), 20)
+        # A newer price against an older market value is not a second share class.
+        self.assertEqual(model.company_shares(company(price=42)), 20)
+        self.assertEqual(model.company_shares(company(shares_outstanding=9, financials=[])), 9)
+        self.assertEqual(model.company_shares(company(shares_outstanding=9, market_cap=None)), 9)
+        self.assertIsNone(model.company_shares({}))
+
+
+class TrailingCashTests(unittest.TestCase):
+    annual = dict(fiscal_date="2026-08-31", cfo=15.8e9, capex=-6.4e9)
+
+    def flow(self, statement=None, annual=None, **info):
+        return fetch.fallback_trailing_fcf(statement, info, self.annual if annual is None else annual)
+
+    def test_statements_beat_the_quote(self):
+        statement = dict(fiscal_date="2026-11-30", cfo=16e9, capex=-7e9)
+        self.assertEqual(self.flow(statement, mostRecentQuarter=stamp("2026-11-22"), freeCashflow=12e9, operatingCashflow=16e9),
+                         (9e9, False))
+        self.assertEqual(self.flow(dict(statement, capex=-20e9))[0], -4e9)
+
+    def test_quote_cannot_exceed_operating_cash(self):
+        quote = dict(mostRecentQuarter=stamp("2026-11-22"), operatingCashflow=16.6e9)
+        self.assertEqual(self.flow(freeCashflow=19.7e9, **quote), (None, False))
+        self.assertEqual(self.flow(freeCashflow=9e9, **quote), (9e9, True))
+
+    def test_calendar_dates_do_not_make_a_new_period(self):
+        # The fiscal year closed on 3 October but the statement is dated 30 September.
+        annual = dict(fiscal_date="2026-09-30", cfo=19.3e9, capex=-8.7e9)
+        quote = dict(mostRecentQuarter=stamp("2026-10-03"), freeCashflow=7.5e9, operatingCashflow=19.3e9)
+        self.assertEqual(self.flow(None, annual, **quote), (None, False))
+        self.assertEqual(self.flow(dict(fiscal_date="2026-10-03", cfo=19.3e9, capex=-8.7e9), annual, **quote), (None, False))
+
+    def test_annual_report_without_a_cash_flow_statement(self):
+        annual = dict(fiscal_date="2026-10-31", cfo=None, capex=None)
+        statement = dict(fiscal_date="2026-11-01", cfo=40e9, capex=-1e9)
+        self.assertEqual(self.flow(statement, annual), (39e9, False))
+        self.assertEqual(self.flow(None, {}), (None, False))
+
+
+class MultipleTests(unittest.TestCase):
+    def history(self, *incomes):
+        years = [dict(fiscal_date=f"{2025 - i}-12-31", net_income=n, diluted_shares=10) for i, n in enumerate(incomes)]
+        closes = pd.DataFrame({"Close": 100.}, index=pd.to_datetime([y["fiscal_date"] for y in years]))
+        return fetch.historical_multiples(years, closes).get("historical_pe")
+
+    def test_near_zero_profit_years_are_left_out(self):
+        self.assertEqual(self.history(50, 1, 40), 22.5)   # 20, 1,000 and 25 times earnings.
+        self.assertIsNone(self.history(50, 1, 2))         # One usable year is not a history.
+        self.assertEqual(self.history(50, 10, 40), 25)    # Exactly 100 times still counts, as for peers.
+
+    def test_peer_sales_multiple_needs_one_currency(self):
+        def sales_multiple(reporting):
+            info = dict(longName="Peer", currency="USD", financialCurrency=reporting, currentPrice=10, marketCap=1e9, trailingPE=15,
+                        enterpriseToRevenue=2.3, revenueGrowth=.1, profitMargins=.1, returnOnEquity=.1, operatingMargins=.1,
+                        sector="Technology", industry="Semiconductors")
+            fetch._peer_record.clear()
+            with patch.object(fetch, "peer_profile", return_value=info), patch.object(fetch, "statements", return_value=[]), \
+                    patch.object(fetch, "statement_fx_rate", return_value=.03):
+                return fetch._peer_record("PEER")["EV/Sales"]
+        self.assertEqual(sales_multiple("USD"), 2.3)
+        self.assertIsNone(sales_multiple("TWD"))
+        fetch._peer_record.clear()
+
+
+class GapNoteTests(unittest.TestCase):
+    def note(self, **extra):
+        return analyzer.compute_blended_fair_value(company(**extra))["divergence_note"]
+
+    def test_peer_multiple(self):
+        note = self.note(financials=[], forward_eps=5, peers=[{"Ticker": "A", "Forward P/E": 20}], analyst_targets={"mean": 60})
+        self.assertIn("above 12-month analyst consensus, mainly due to peer multiples: 20.0x expected earnings, "
+                      "against 12.0x in analyst targets.", note)
+        self.assertIn("20.0x expected earnings (half from its own past P/E), against", self.note(
+            financials=[], forward_eps=5, historical_pe=20, peers=[{"Ticker": "A", "Forward P/E": 20}], analyst_targets={"mean": 60}))
+
+    def test_cash_flow_assumptions(self):
+        fair = analyzer.compute_blended_fair_value(company())["fair"]
+        self.assertIn("first-year growth moving to 2.5%, discounted at", self.note(analyst_targets={"mean": fair * 1.6}))
+        self.assertIn("debt net of cash takes", self.note(analyst_targets={"mean": fair * 1.6}, total_debt=1100))
+        heavy = dict(company()["financials"][0], cfo=150, capex=-90)
+        self.assertIn("CapEx takes 60% of operating cash flow", self.note(analyst_targets={"mean": fair * 1.6}, financials=[heavy] * 3))
+
+    def test_only_gaps_over_a_fifth(self):
+        for target, shown in ((125, False), (125.2, True), (100, False), (83.2, True)):
+            result = model.compute_blended_fair_value(dict(price=100, forward_eps=5, peers=[{"Forward P/E": 20}],
+                                                           analyst_targets={"mean": target}))
+            gap = abs(result["blended_fair_value"] / target - 1)
+            self.assertEqual(bool(result["divergence_note"]), gap > .2, (target, gap))
+
+
+class MissingDcfNoteTests(unittest.TestCase):
+    """A company without a DCF must not be told that unusual cash flow removed it."""
+
+    def view(self, **extra):
+        # Earnings support a value far above the price, which raises the warning.
+        data = dict(company(forward_eps=20, peers=[{"Ticker": "A", "Forward P/E": 20}], analyst_targets={"mean": 300}), **extra)
+        snapshot = analyzer.prepare_snapshot(data)
+        valuation = snapshot["headline"]
+        self.assertTrue(valuation["is_cashflow_outlier"])
+        self.assertEqual(analyzer.thesis_stance(snapshot)["stance"], "HOLD")
+        threats = dict(analyzer.build_swot_analysis(snapshot)["threats"])
+        return valuation["valuation_warning"], valuation["raw_dcf_fair_value"], "Unusual cash flow" in threats
+
+    def test_each_reason_is_named(self):
+        burning = [dict(row, cfo=50, capex=-90) for row in company()["financials"]]
+        for reason, extra in (("free cash flow is not positive", dict(financials=burning)),
+                              ("financial firms", dict(sector="Financial Services", industry="Banks - Diversified")),
+                              ("currencies differ", dict(financial_currency="EUR")),
+                              ("figures are missing", dict(total_debt=None))):
+            with self.subTest(reason):
+                warning, raw, threat = self.view(**extra)
+                self.assertIsNone(raw)
+                self.assertIn(reason, warning)
+                self.assertNotIn("one-time", warning)
+                self.assertFalse(threat)
+
+    def test_a_removed_dcf_keeps_its_warning(self):
+        warning, raw, threat = self.view(ttm_fcf=900, ttm_revenue=1000)
+        self.assertIsNotNone(raw)
+        self.assertIn("one-time cash flow", warning)
+        self.assertTrue(threat)
+
+
+if __name__ == "__main__":
+    unittest.main()

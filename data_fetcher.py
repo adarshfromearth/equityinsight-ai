@@ -15,7 +15,7 @@ import requests
 import streamlit as st
 import yfinance as yf
 
-from dcf_model import clean_peers, distorted_peer, is_financial, latest_quarters, signed_trailing_fcf, discounted_flows, free_cash_flow, number
+from dcf_model import PEER_CEILINGS, clean_peers, distorted_peer, is_financial, latest_quarters, signed_trailing_fcf, discounted_flows, free_cash_flow, number
 import finnhub_quotes as finnhub
 from peer_selection import CURATED_PEERS, select_peers
 
@@ -207,6 +207,30 @@ def trailing_statement(quarters, direct=(), info=None, notes=None):
         notes.append("Latest four available quarters differ from the TTM window for " + ", ".join(irregular))
     derive_statement(result)
     return result
+
+
+def fallback_trailing_fcf(statement, info, annual):
+    """Trailing FCF when four dated quarters are incomplete, as (value, came from the quote).
+
+    Yahoo's quoted freeCashflow is its own measure, not operating cash flow less CapEx, so the
+    statements come first. Fiscal and calendar period ends can differ by days, so dates this
+    close to the annual report describe the same year and the annual figure stands.
+    """
+    fiscal = pd.to_datetime(annual.get("fiscal_date"), errors="coerce", utc=True)
+
+    def newer(date):
+        return pd.isna(fiscal) or free_cash_flow(annual) is None or (pd.notna(date) and (date - fiscal).days > 45)
+
+    statement = statement or {}
+    flow = free_cash_flow(statement)
+    if flow is not None:
+        return (flow if newer(pd.to_datetime(statement.get("fiscal_date"), errors="coerce", utc=True)) else None), False
+    if not newer(pd.to_datetime(info.get("mostRecentQuarter"), unit="s", errors="coerce", utc=True)):
+        return None, False
+    quoted, cfo = signed_trailing_fcf(None, info, annual), number(info.get("operatingCashflow"))
+    if quoted is None or (cfo is not None and quoted > cfo):  # CapEx cannot add cash.
+        return None, False
+    return quoted, True
 
 
 def resolve_statement_history(ticker, income, cash, balance, info, issues):
@@ -1143,7 +1167,9 @@ def _peer_record(peer):
     fcf = number(other.get("freeCashflow"))
     if other.get("currency") == other.get("financialCurrency") and fcf and fcf > 0:
         metrics["P/FCF"] = ratio(number(other.get("marketCap")), fcf)
-    metrics["EV/Sales"] = number(other.get("enterpriseToRevenue"))
+    # Yahoo divides a value in the trading currency by sales in the reporting currency.
+    same_money = other.get("currency") == (other.get("financialCurrency") or other.get("currency"))
+    metrics["EV/Sales"] = number(other.get("enterpriseToRevenue")) if same_money else None
     financial = is_financial(other.get("sector") or other.get("sectorKey"),
                              other.get("industry") or other.get("industryKey"))
     metrics.update(annual_ratios(latest, financial))
@@ -1333,7 +1359,10 @@ def analyst_consensus(info):
 
 
 def historical_multiples(years, prices):
-    """Match year-end closes to the same fiscal year's earnings and cash flows."""
+    """Match year-end closes to the same fiscal year's earnings and cash flows.
+
+    A year with almost no profit gives a meaningless multiple, so it meets the same ceilings as peers.
+    """
     if prices.empty or "Close" not in prices:
         return {}
     close = prices["Close"].dropna().sort_index()
@@ -1350,14 +1379,14 @@ def historical_multiples(years, prices):
         cap = float(window.iloc[-1]) * shares
         cash, debt = number(row.get("total_cash")), number(row.get("debt"))
         ev = cap + debt - cash if None not in (cash, debt) else None
-        for key, numerator, denominator in [
-            ("historical_pe", cap, row.get("net_income")),
-            ("historical_p_fcf", cap, statement_fcf(row)),
-            ("historical_ev_ebitda", ev, row.get("ebitda")),
-            ("historical_ev_sales", ev, row.get("revenue")),
+        for key, peer_key, numerator, denominator in [
+            ("historical_pe", "Trailing P/E", cap, row.get("net_income")),
+            ("historical_p_fcf", "P/FCF", cap, statement_fcf(row)),
+            ("historical_ev_ebitda", "EV/EBITDA", ev, row.get("ebitda")),
+            ("historical_ev_sales", "EV/Sales", ev, row.get("revenue")),
         ]:
             value = ratio(numerator, number(denominator))
-            if value and value > 0:
+            if value and 0 < value <= PEER_CEILINGS[peer_key]:
                 samples.setdefault(key, []).append(value)
     return {key: median(values) for key, values in samples.items() if len(values) >= 2}
 
@@ -1402,11 +1431,14 @@ def yahoo_snapshot(symbol):
         quarters.loc["Capital Expenditure"] = (quarters.loc["Capital Expenditure"].fillna(plural)
                                                if "Capital Expenditure" in quarters.index else plural)
     flow = signed_trailing_fcf(quarters, {}, annual)
-    info["fcf_from_quote"] = flow is None
     spans = latest_quarters(quarters)
     info["fcf_period_end"] = spans[0][0].date().isoformat() if flow is not None and spans else None
+    info["fcf_from_quote"] = False
     if flow is None:
-        flow = signed_trailing_fcf(None, info, annual)
+        statement = history_periods.get("ttm_statement") or {}
+        flow, info["fcf_from_quote"] = fallback_trailing_fcf(statement, info, annual)
+        if flow is not None and not info["fcf_from_quote"]:
+            info["ttm_cfo"] = statement["cfo"]
     info["signed_ttm_fcf"] = flow
     info["ttm_fcf"] = flow if flow and flow > 0 else None
     periods = latest_quarters(quarters)

@@ -198,7 +198,7 @@ _QUALITY = {"A": "a strong business", "B": "a solid business", "C": "a business 
             "D": "a business with weak results", "F": "a business with weak results"}
 
 
-def write_thesis(data, *, stance, conviction, verdict, quality, risk_level, outlier, loss, threats, held=False, mismatch=False, upside=None):
+def write_thesis(data, *, stance, conviction, verdict, quality, risk_level, outlier, loss, threats, held=False, mismatch=False, split=False, upside=None):
     """One paragraph: the view and why, the business, how it is doing, the main risk and the takeaway."""
     metrics, valuation = data.get("canonical_metrics") or {}, data.get("headline") or {}
     financial = is_financial(data.get("sector"), data.get("industry"))
@@ -218,6 +218,9 @@ def write_thesis(data, *, stance, conviction, verdict, quality, risk_level, outl
     elif outlier:
         opening = f"We rate {name} a HOLD for now, because its recent figures look unusual and we cannot put a dependable value on the shares."
         takeaway = "wait for another set of results to show what is normal before acting on the price."
+    elif split:
+        opening = f"We rate {name} a HOLD for now, because our ways of valuing the shares give very different answers."
+        takeaway = "treat our fair value as a rough guide, and wait for the estimates to come closer together before acting on the price."
     elif stance == "BUY":
         opening = (f"We rate {name} a BUY because it is {kind}, and its shares are trading at a discount to what we think they are worth."
                    if good else f"We rate {name} a BUY because its shares are trading at a discount to what we think they are worth, "
@@ -251,11 +254,12 @@ def write_thesis(data, *, stance, conviction, verdict, quality, risk_level, outl
         if risk:
             sentences.append(f"The main risk{filed} is that {risk}.")
     fair, high = number(valuation.get("fair")), number(data.get("fifty_two_week_high"))
-    if not unknown and not outlier and upside is not None and upside > 100:
+    unsettled = unknown or outlier or split  # The opening already explains the doubt.
+    if not unsettled and upside is not None and upside > 100:
         sentences.append("Our estimate is more than double today’s price. Gaps that large are rarely certain, so treat it as a rough guide.")
-    elif not unknown and not outlier and valuation.get("agreement_level") == ESTIMATES_FAR_APART:
+    elif not unsettled and valuation.get("agreement_level") == ESTIMATES_FAR_APART:
         sentences.append("Estimates of its worth vary widely, so treat this as a guide, not a precise call.")
-    elif not unknown and not outlier and fair and high and fair > high and verdict == "ATTRACTIVE":
+    elif not unsettled and fair and high and fair > high and verdict == "ATTRACTIVE":
         sentences.append("Our estimate is higher than the shares have traded in the past year, so getting there may take time and steady results.")
     elif risk_level == "High":
         sentences.append("Expect a bumpy ride, because the shares move more than most.")

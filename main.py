@@ -34,7 +34,7 @@ from scorecard import fair_value_rule, factor_columns, LABELS, NOTE, scorecard
 from analyzer import classify_valuation, fiscal, VALUATION_THRESHOLD
 from analyzer import blend_lines, build_proactive_signals, build_smart_money_verdict, prepare_snapshot, format_company_title, valid_peer_value, _entry_targets
 from dcf_model import fmt_signed_currency, trend_amounts
-from dcf_model import capex_note, dcf_inputs_line, peer_exclusion_note, screen_peers
+from dcf_model import capex_note, dcf_inputs_line, peer_exclusion_note, screen_peers, WEIGHTING_RULE
 from analyzer import build_dollar_of_sales_breakdown, starter_price, kpi_statuses, build_executive_thesis, sales_margin, core_ratio_values, CASH_NOT_USED
 from analyzer import rival_scorecard, peer_is_winner, peer_snapshot, MULTIPLES, format_peer_ratio
 from analyzer import THIN_FALLBACK, statement_periods, quarter_label, SAFETY_LABEL, SAFETY_MATH, SAFETY_HELP, safety_price
@@ -1095,7 +1095,7 @@ def estimate_breakdown(valuation, money):
 
     st.write(" · ".join(map(weight_label, parts)))
     kpi_rows([(names[p["name"]], money(p["value"])) for p in parts])
-    for note in valuation.get("weight_notes", []) + valuation.get("dcf_flags", []):
+    for note in filter(None, [valuation.get("split_note"), *valuation.get("weight_notes", []), *valuation.get("dcf_flags", [])]):
         st.caption(note)
     st.caption(valuation["agreement_level"])
     st.caption("Peer comparison · " + parts[1]["note"])
@@ -1651,11 +1651,16 @@ def valuation_sensitivity(data, analyst):
     with st.container(key="pillar_blend", gap="small"):
         st.html('<h3 class="pillar-title">How the estimate is built</h3>')
         st.html(blend_html(valuation, currency, analyst))
+        if valuation["split_note"]:
+            st.markdown(valuation["split_note"])
         if valuation["divergence_note"]:
             st.markdown(_currency_text(valuation["divergence_note"]))
         notes = [capex_note(data, result), *valuation["weight_notes"], *valuation["dcf_flags"]]
         if valuation["reduced_comps"] or not valuation["components"][1]["value"]:
             notes.append(valuation["components"][1]["note"])
+        if analyst:
+            base = "peers and analysts weighted equally" if valuation["reduced_comps"] else "40% DCF, 40% Comps and 20% Consensus"
+            notes.append(f"Weights start from {base}. {WEIGHTING_RULE}")
         for note in filter(None, notes):
             st.caption(_currency_text(note))
         if not adjustable:

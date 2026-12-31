@@ -2,7 +2,7 @@
 import re
 from decimal import Decimal
 from fractions import Fraction
-from math import isfinite, log
+from math import isfinite
 from numbers import Real
 from statistics import median
 
@@ -111,6 +111,21 @@ def market_value_usd(data):
     if cap is None and data.get("currency") in (None, "USD"):
         cap = number(data.get("market_cap"))
     return cap if cap and cap > 0 else None
+
+
+def company_shares(data):
+    """Shares across every class. Yahoo's sharesOutstanding can count only the quoted class.
+
+    Market value over price covers all classes, but it can also include partners' units that
+    the statements leave out, so the latest diluted share count decides between the two.
+    """
+    listed, cap, price = (number(data.get(k)) for k in ("shares_outstanding", "market_cap", "price"))
+    if not all(x and x > 0 for x in (listed, cap, price)):
+        return listed
+    row = next(iter(data.get("financials") or []), {})
+    diluted = number(row.get("diluted_shares")) or number(row.get("shares"))
+    total = cap / price
+    return total if diluted and total > 1.02 * listed and abs(total - diluted) < abs(listed - diluted) else listed
 
 
 def growth_ceiling(data):
@@ -248,8 +263,8 @@ def solve_implied_growth_rate(data):
         return None
     projection = (data.get("headline") or {}).get("dcf") or run_forward_dcf(data)
     base = projection.get("base_fcf")
-    shares, price, cash, debt = (data.get(key) for key in
-                                   ("shares_outstanding", "price", "total_cash", "total_debt"))
+    shares = company_shares(data)
+    price, cash, debt = (data.get(key) for key in ("price", "total_cash", "total_debt"))
     if (not all(_finite(x) and x > 0 for x in (base, shares, price))
             or not all(_finite(x) and x >= 0 for x in (cash, debt))
             or not data.get("currency") or data["currency"] != data.get("financial_currency")):
@@ -288,7 +303,7 @@ def _forward_projection(data, fcf_growth, wacc, terminal_growth):
         fcf_growth, wacc, terminal_growth = (v if v is not None else default for v, default in
                                            zip((fcf_growth, wacc, terminal_growth), defaults))
     base_fcf = forward_fcf(data)
-    shares = data.get("shares_outstanding")
+    shares = company_shares(data)
     price = data.get("price")
     cash, debt = data.get("total_cash"), data.get("total_debt")
     if not _finite(base_fcf) or base_fcf <= 0:
@@ -472,11 +487,28 @@ def valuation_warning(data, gap):
     quote, reporting = data.get("currency"), data.get("financial_currency")
     if quote and reporting and quote != reporting:
         return OUTLIER + " (reporting and quote currencies differ)"
-    cap, price, shares = map(number, (data.get("market_cap"), data.get("price"), data.get("shares_outstanding")))
+    cap, price, shares = map(number, (data.get("market_cap"), data.get("price"), company_shares(data)))
     # A material discrepancy is a clue, not proof of an ADR conversion error.
     if all(x and x > 0 for x in (cap, price, shares)) and abs(price * shares / cap - 1) > .2:
         return OUTLIER + " (share count inconsistent with market cap)"
     return OUTLIER
+
+
+def no_dcf_note(data):
+    """Why a company has no DCF at all, as opposed to one left out for unusual cash flow."""
+    quote, reporting = data.get("currency"), data.get("financial_currency")
+    mismatch = quote and reporting and quote != reporting
+    flow = forward_fcf(data)
+    if is_financial(data.get("sector"), data.get("industry")):
+        reason = "cash flow at financial firms includes lending and customer money" + (
+            ", and reporting and quote currencies differ" if mismatch else "")
+    elif mismatch:
+        reason = "reporting and quote currencies differ"
+    elif flow is not None and flow <= 0:
+        reason = "free cash flow is not positive"
+    else:
+        reason = "some of the required figures are missing"
+    return f"No DCF is available because {reason}. Fair value uses the other estimates."
 
 
 def distorted_peer(row):
@@ -681,7 +713,7 @@ def peer_fair_value(data, outlier=False, excluded=None):
                 if consensus and consensus > 0 and estimate and estimate > 3 * consensus:
                     return None, "Trailing P/E excluded because its estimate exceeds three times consensus."
             return estimate, note
-    shares = number(data.get("shares_outstanding"))
+    shares = company_shares(data)
     reporting = data.get("financial_currency")
     fx = number(data.get("fx_to_quote_currency")) if reporting and reporting != data.get("currency") else 1
     if shares and shares > 0 and fx and fx > 0 and not is_financial(data.get("sector"), data.get("industry")):
@@ -716,6 +748,18 @@ ESTIMATES_FAR_APART = "Estimates are far apart"
 
 # (low, high, weight cap), most divergent first. Ratios compare a model with its reference.
 DIVERGENCE_CAPS = ((.40, 2.5, Fraction(5, 100)), (.57, 1.75, Fraction(15, 100)))
+WEIGHT_LIMIT = Fraction(60, 100)  # No model outweighs this while another is available.
+SPLIT_LIMIT = 2.5  # Highest over lowest estimate. Two reduced models always exceed it.
+PAIR_SPLIT_LIMIT = 1.75  # Stricter for two models, because no third one can show which is off.
+SPLIT_NOTE = "Valuation estimates are widely split across methods. Treat fair value as a rough guide."
+WEIGHTING_RULE = (
+    "Missing, nonpositive and flagged DCF values are left out and the rest rescaled to 100%. "
+    "Each of three estimates is compared with the median of the other two, never with the share price. "
+    "Above 1.75x or below 0.57x it is capped at 15%, and above 2.5x or below 0.40x at 5%. "
+    "When more than one crosses these limits, the most divergent is always capped and another is spared if within 0.57x to 1.75x of its nearest estimate. "
+    "No estimate exceeds 60% when two or more are available. If two are reduced, the third takes 60% and they share 40% by base weight. "
+    "A low DCF keeps its weight when heavy CapEx explains it. "
+    "If the highest estimate is over 2.5x the lowest, or 1.75x with only two estimates, the stance is HOLD with low conviction.")
 TERMINAL_SHARE_LIMIT = .80
 
 
@@ -724,56 +768,56 @@ def divergence_cap(ratio):
     return next((cap for low, high, cap in DIVERGENCE_CAPS if ratio < low or ratio > high), None)
 
 
-def damp_weights(values, base, price=None, explained_low=()):
-    """Cap models that diverge from the others and share the rest pro rata.
+def damp_weights(values, base, explained_low=()):
+    """Cap models that stand apart from the others, then hold every model to WEIGHT_LIMIT.
 
-    The reference is the median of the other models, plus the price when fewer than
-    three remain. The model farthest from the price is judged first and then leaves the
-    pool, so one runaway estimate cannot make a sound one look divergent. Models named
-    in explained_low keep their weight when low. Weights are fractions summing to one.
+    Each of three models is judged against the median of the other two, whatever the share
+    price. The most divergent model is always capped. It also drags the median the others are
+    judged by, so another model is spared when it is close to its nearest neighbor. The middle
+    model lies between the others, so it cannot be the outlier.
+    With two models neither can be blamed. Models named in explained_low keep their weight
+    when low. Weights are fractions summing to one.
     """
     total = sum(base.values())
     weights = {name: Fraction(units) / total for name, units in base.items()}
-    price = price if price and price > 0 else None
-    pool, capped, notes = dict(values), {}, []
-    if len(pool) + bool(price) < 3:
-        return weights, notes
-    center = price or median(pool.values())
+    capped, notes = {}, []
+    if len(values) == 3:
+        lowest, middle, _ = sorted(values, key=values.get)
+        ratios = {name: values[name] / median(v for n, v in values.items() if n != name) for name in values}
+        distance = {name: max(ratio, 1 / ratio) for name, ratio in ratios.items()}
+        for name in values:
+            others = [n for n in values if n != name]
+            cap = divergence_cap(ratios[name])
+            spared = distance[name] < max(distance.values()) and divergence_cap(values[name] / values[middle]) is None
+            if name == middle or cap is None or spared:
+                continue
+            kept = name == lowest and name in explained_low
+            if not kept:
+                capped[name] = min(weights[name], cap)
+            notes.append((name, others, cap, kept))
 
-    def distance(value):
-        return abs(log(value / center))
+    def share(names, amount):
+        """Split this amount over the named models by base weight."""
+        units = sum(base[n] for n in names)
+        weights.update({n: Fraction(base[n]) / units * amount for n in names})
 
-    def find():
-        for name in sorted(pool, key=lambda n: distance(pool[n]), reverse=True):
-            others = [n for n in pool if n != name]
-            points = [pool[n] for n in others]
-            if len(pool) < 3 and price:
-                points.append(price)
-            reference = median(points)
-            cap = divergence_cap(pool[name] / reference)
-            # A model nearer the price than its reference is not the one that ran away.
-            if cap is not None and distance(pool[name]) > distance(reference):
-                return name, others, cap, pool[name] < reference
-        return None
-
-    while len(pool) > 1 and (found := find()):
-        name, others, cap, low = found
-        kept = low and name in explained_low
-        if not kept:
-            capped[name] = min(weights[name], cap)
-        notes.append((name, others, len(pool) < 3 and bool(price), cap, kept))
-        del pool[name]
     if capped:
-        free = 1 - sum(capped.values())
-        rest = sum(w for n, w in weights.items() if n not in capped)
-        weights = {n: capped[n] if n in capped else w / rest * free for n, w in weights.items()}
+        weights.update(capped)
+        share([n for n in weights if n not in capped], 1 - sum(capped.values()))
+    lead = max(weights, key=weights.get)
+    if len(weights) > 1 and weights[lead] > WEIGHT_LIMIT:
+        # The excess goes to the other sound model, or back to the reduced ones when there is none.
+        rest = [n for n in weights if n != lead]
+        takers = [n for n in rest if n not in capped] or rest
+        weights[lead] = WEIGHT_LIMIT
+        share(takers, 1 - WEIGHT_LIMIT - sum(weights[n] for n in rest if n not in takers))
     return weights, notes
 
 
-def weight_note(weights, name, others, priced, cap, kept):
+def weight_note(weights, name, others, cap, kept):
     """One plain line on why a model has the weight it has."""
     labels = {"DCF": "the cash flow estimate", "Comps": "peers", "Consensus": "analyst targets"}
-    against = " and ".join([labels[n] for n in others] + (["the current price"] if priced else []))
+    against = " and ".join(labels[n] for n in others)
     weight = f"{float(weights[name]):.1%}".replace(".0%", "%")
     if kept:
         return f"{name} weight kept at {weight} — far below {against}, but heavy CapEx is holding down free cash flow"
@@ -795,7 +839,35 @@ def dcf_flags(data, dcf):
     return flags
 
 
-def compute_blended_fair_value(data, dcf_fair_value=None, is_cashflow_outlier=False):
+CONSENSUS_GAP = .20  # Explain any larger difference from the average analyst target.
+
+
+def gap_driver(data, name, part, consensus, dcf):
+    """The assumption behind a model that sits far from the average analyst target."""
+    if name == "Comps":
+        found = re.match(r"([\d.]+) times (expected earnings|last year’s earnings) per share", part["note"])
+        if not found:
+            return "peer multiples"
+        multiple = float(found[1])
+        own = " (half from its own past P/E)" if "equal weight" in part["note"] else ""
+        return (f"peer multiples: {multiple:.1f}x {found[2]}{own}, against "
+                f"{multiple * consensus / part['value']:.1f}x in analyst targets")
+    text = "DCF cash flow assumptions"
+    if not dcf or dcf.get("status") != "ok":
+        return text
+    net_debt = (dcf["total_debt"] - dcf["total_cash"]) / dcf["enterprise_value"]
+    capex = capex_intensity(data)
+    if part["value"] < consensus and net_debt >= .5:
+        return f"{text}: debt net of cash takes {net_debt:.0%} of business value"
+    if part["value"] < consensus and capex and capex["heavy"]:
+        return f"{text}: CapEx takes {capex['share']:.0%} of operating cash flow"
+    if part["value"] < consensus and dcf.get("normalized"):
+        return f"{text}: it starts from the multi-year median, not the latest cash flow"
+    return (f"{text}: {dcf['projection_growth_rate']:.1f}% first-year growth moving to {dcf['terminal_growth_rate']:.1f}%, "
+            f"discounted at {dcf['discount_rate_wacc']:.1f}%")
+
+
+def compute_blended_fair_value(data, dcf_fair_value=None, is_cashflow_outlier=False, dcf=None):
     """Normalize 2:2:1 units over usable methods, excluding flagged cash flows."""
     price = number(data.get("price"))
     warning = valuation_warning(data, valuation_gap_pct(price, dcf_fair_value))
@@ -817,11 +889,11 @@ def compute_blended_fair_value(data, dcf_fair_value=None, is_cashflow_outlier=Fa
             value, units = None, 0
         parts.append(dict(name=name, value=value, weight=units, note=note))
     active = [p for p in parts if p["weight"]]
-    fair, weight_notes = None, []
+    fair, weight_notes, split_note = None, [], None
     if active:
         capex = capex_intensity(data)
         weights, found = damp_weights({p["name"]: p["value"] for p in active}, {p["name"]: p["weight"] for p in active},
-                                      price, ("DCF",) if capex and capex["heavy"] else ())
+                                      ("DCF",) if capex and capex["heavy"] else ())
         weight_notes = [weight_note(weights, *item) for item in found]
         # Exact fractions keep badge boundaries stable across missing methods.
         fair = number(sum(Fraction(str(p["value"])) * weights[p["name"]] for p in active))
@@ -831,19 +903,23 @@ def compute_blended_fair_value(data, dcf_fair_value=None, is_cashflow_outlier=Fa
     if len(active) >= 2:
         low, *_, high = sorted(active, key=lambda p: p["value"])
         spread = (high["value"] - low["value"]) / fair
+        if high["value"] > (PAIR_SPLIT_LIMIT if len(active) == 2 else SPLIT_LIMIT) * low["value"]:
+            split_note = SPLIT_NOTE
         agreement = ("Estimates are close" if spread <= .15 else "Estimates differ a little" if spread <= .35
                      else ESTIMATES_FAR_APART)
     # Check the initial blend once. Keep the flag even if removing cash narrows the gap.
-    if not outlier and valuation_warning(data, valuation_gap_pct(price, fair)):
-        return compute_blended_fair_value(data, dcf_fair_value, True)
+    # When estimates are widely split, a DCF below the blend is not the one lifting it.
+    blameless = split_note and parts[0]["value"] and parts[0]["value"] < fair
+    if not outlier and not blameless and valuation_warning(data, valuation_gap_pct(price, fair)):
+        return compute_blended_fair_value(data, dcf_fair_value, True, dcf)
     consensus = parts[2]["value"]
     divergence = None
-    if consensus and fair and abs(fair - consensus) > .25 * consensus:
+    if consensus and fair and abs(fair - consensus) > CONSENSUS_GAP * consensus:
         driver = max(active, key=lambda p: abs(p["weight"] * (p["value"] - consensus)))
-        cause = "peer multiples" if driver["name"] == "Comps" else "DCF cash flow assumptions"
+        cause = gap_driver(data, driver["name"], driver, consensus, dcf)
         direction = "below" if fair < consensus else "above"
         divergence = (f"Fair value is {abs(fair - consensus) / consensus:z.1%} {direction} "
                       f"12-month analyst consensus, mainly due to {cause}.")
-    return dict(peer_exclusions=exclusions, divergence_note=divergence, weight_notes=weight_notes, reduced_comps=bool(reduce_comps),
+    return dict(peer_exclusions=exclusions, divergence_note=divergence, weight_notes=weight_notes, split_note=split_note, reduced_comps=bool(reduce_comps),
                 is_cashflow_outlier=outlier, blended_fair_value=fair, components=parts, agreement_level=agreement,
                 current_price=price, upside_pct=fair_value_upside(price, fair))

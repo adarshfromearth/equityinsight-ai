@@ -1,6 +1,6 @@
 """Rule-based weaknesses and threats that fill gaps left by the primary SWOT checks. No network access."""
 from data_fetcher import statement_fcf, valid_peer_value
-from dcf_model import HEAVY_CAPEX, capex_intensity, is_financial, number
+from dcf_model import HEAVY_CAPEX, capex_intensity, company_shares, is_financial, number
 
 ELEVATED_PE = 25
 PREMIUM = 1.1  # Gaps under 10% are noise.
@@ -52,7 +52,7 @@ def payout_ratio(data):
         cash = number(data.get("ttm_cfo"))
         if cash is None:
             cash = number(next(iter(data.get("financials") or []), {}).get("cfo"))
-        shares = number(data.get("shares_outstanding"))
+        shares = company_shares(data)
         return rate * shares / cash if cash and cash > 0 and shares else None
     eps = number(data.get("trailing_eps"))
     return rate / eps if eps and eps > 0 else None
