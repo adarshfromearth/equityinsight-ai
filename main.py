@@ -1522,7 +1522,7 @@ def executive(data, report, analyst, fii_summary=None, insider_filings=None):
 
     with toolbar:
         research_status(data, scan or {}, peers)
-        with st.popover("Export Report"):
+        with st.popover("Export Report", icon=":material/download:"):
             report_date = datetime.now(ZoneInfo("America/New_York")).date()
             pdf_button(data, report_date, context, type="secondary", icon=":material/download:",
                        help="Downloads a formatted executive PDF briefing with risks, consensus, and valuation.",
