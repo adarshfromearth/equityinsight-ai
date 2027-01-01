@@ -17,6 +17,13 @@ import peer_selection
 import risk_diff
 import insider_tracker as tracker
 
+
+def _raise(name, exc):
+    raise exc
+
+
+ui.report_failure = _raise  # The page's safety nets must not hide a crash from these tests.
+
 PEER_ARCHETYPES = {"MSFT", "WMT", "JPM", "AAPL", "SPCX", "TSM"}
 TICKERS = ["GE", "ABUS", "ABBV", "AVGO", "MSFT", "WMT", "AMZN", "GOOGL", "AAPL", "SPCX", "COHR", "JPM", "TSM", "BA", "NVDA", "BE"]
 

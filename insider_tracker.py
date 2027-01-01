@@ -39,6 +39,14 @@ def _role(owner):
     return "Insider"
 
 
+def _day(value):
+    """The calendar day. EDGAR allows a timezone suffix such as 2026-12-10-05:00. Unreadable dates become ""."""
+    try:
+        return date.fromisoformat(value.strip()[:10]).isoformat()
+    except ValueError:
+        return ""  # Outside every date range, so the trade is left out.
+
+
 def parse_form4(xml, filing_date, filing_url=""):
     root = ET.fromstring(xml)
     for node in root.iter():
@@ -59,7 +67,7 @@ def parse_form4(xml, filing_date, filing_url=""):
                          filer_role=" / ".join(dict.fromkeys(map(_role, owners))) or "Insider",
                          transactionCode=code, classification=MARKET.get(code, "OTHER"),
                          is_routine=code in ROUTINE, shares=shares, price_per_share=price,
-                         trade_date=tx.findtext("transactionDate/value", "").strip(),
+                         trade_date=_day(tx.findtext("transactionDate/value", "")),
                          filing_date=filing_date, filing_url=filing_url, total_value_usd=number(value) or 0,
                          is_scheduled_10b5_1=_true(root, "aff10b5One")))
     return rows
@@ -118,7 +126,7 @@ def summarize(rows):
                 plain_english_summary=summary)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=512, show_spinner=False)
 def _read(raw_xml_url, filed, filing_url):
     return parse_form4(sec_response(raw_xml_url).content, filed, filing_url)
 
@@ -141,8 +149,8 @@ def insider_activity(ticker, today=None):
         recent = sec_json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json")["filings"]["recent"]
         forms = recent["form"]
         entries = zip(recent["filingDate"], forms, recent["accessionNumber"], recent["primaryDocument"])
-    except (requests.RequestException, KeyError, ValueError, TypeError):
-        return {"error": "SEC filings are temporarily unavailable. Please try again later."}
+    except (requests.RequestException, AttributeError, KeyError, ValueError, TypeError):
+        return {"error": "SEC filings are temporarily unavailable. Please try again later.", "temporary": True}
 
     filings, notices, warnings = [], [], []
     annual = next((f for f in forms if f in ("20-F", "10-K")), "")

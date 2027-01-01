@@ -10,7 +10,7 @@ import streamlit as st
 from data_fetcher import sec_cik, sec_json, sec_response
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
+@st.cache_data(ttl=86400, max_entries=32, show_spinner=False)
 def _history(cik):
     return sec_json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json")["filings"]
 
@@ -216,7 +216,7 @@ def extract_item_7(html_text):
     return [p for p in _section(_body(html_text), "7") if _topics(p, INITIATIVES)]
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
+@st.cache_data(ttl=86400, max_entries=32, show_spinner=False)
 def _read(url):
     body = _body(sec_response(url).content.decode("utf-8", "replace"))
     # Match against the full prior text, including paragraphs that gained a topic.

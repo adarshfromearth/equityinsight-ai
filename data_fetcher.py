@@ -403,12 +403,12 @@ def reverse_dcf(fcf, market_cap, wacc=.10, terminal_growth=.03):
     return (low + high) / 2
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=256, show_spinner=False)
 def earnings_dates(ticker):
-    company = yf.Ticker(ticker)
     today = date.today()
     result = {}
     try:
+        company = yf.Ticker(ticker)  # An ISIN-shaped symbol makes this constructor call Yahoo.
         dates = company.get_earnings_dates(limit=12)
         if dates is not None:
             for stamp, row in dates.sort_index().iterrows():
@@ -427,7 +427,7 @@ def earnings_dates(ticker):
         LOG.info("Yahoo earnings history unavailable for %s (%s)", ticker, type(exc).__name__)
     if "next" not in result:
         try:
-            upcoming = [d for d in company.calendar.get("Earnings Date", []) if d > today]
+            upcoming = [d for d in yf.Ticker(ticker).calendar.get("Earnings Date", []) if d > today]
             if upcoming:
                 result["next"] = min(upcoming).isoformat()
         except Exception as exc:
@@ -486,6 +486,9 @@ def price_action(close, spy):
 
 _sec_lock = threading.Lock()
 _next_sec_request = 0.0
+_sec_retry_from = 0.0
+SEC_RETRY_SECONDS = 2   # The longest wait before the single retry, whatever Retry-After asks for.
+SEC_RETRY_COOLDOWN = 30  # After a failed retry, requests fail at once so a page of filings cannot queue up waits.
 
 
 def sec_user_agent():
@@ -496,21 +499,34 @@ def sec_user_agent():
     return str(value or "").strip() or os.environ.get("SEC_USER_AGENT", "").strip()
 
 
-def sec_response(url):
-    header = sec_user_agent()
-    if not header:
-        raise requests.RequestException("Add SEC_USER_AGENT to .streamlit/secrets.toml for SEC filings.")
+def _sec_get(url, header):
     # Share a conservative request budget across Streamlit sessions and workers.
     global _next_sec_request
     with _sec_lock:
         time.sleep(max(0, _next_sec_request - time.monotonic()))
         _next_sec_request = time.monotonic() + 0.15
-    response = requests.get(url, headers={"User-Agent": header}, timeout=(5, 10))
+    return requests.get(url, headers={"User-Agent": header}, timeout=(5, 10))
+
+
+def sec_response(url):
+    """One request, plus a single short retry when EDGAR is rate limiting (429) or overloaded (503)."""
+    global _sec_retry_from
+    header = sec_user_agent()
+    if not header:
+        raise requests.RequestException("Add SEC_USER_AGENT to .streamlit/secrets.toml for SEC filings.")
+    response = _sec_get(url, header)
+    if response.status_code in (429, 503) and time.monotonic() >= _sec_retry_from:
+        asked = number(response.headers.get("Retry-After"))  # A date or a missing header means one second.
+        time.sleep(min(SEC_RETRY_SECONDS, max(0, 1 if asked is None else asked)))
+        response = _sec_get(url, header)
+        if response.status_code in (429, 503):
+            _sec_retry_from = time.monotonic() + SEC_RETRY_COOLDOWN
     response.raise_for_status()
     return response
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+# Whole SEC files can be large, so keep few of them.
+@st.cache_data(ttl=3600, max_entries=32, show_spinner=False)
 def sec_json(url):
     return sec_response(url).json()
 
@@ -542,7 +558,7 @@ def _company_name(value):
 POPULAR_TICKERS = ("MSFT", "NVDA", "AAPL", "SPCX", "ABBV", "JPM", "GOOGL", "AMZN", "META", "TSLA", "COST")
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
+@st.cache_data(ttl=86400, max_entries=1, show_spinner=False)
 def _sec_directory():
     rows = sec_json("https://www.sec.gov/files/company_tickers.json")
     companies, ciks = {}, {}
@@ -559,7 +575,7 @@ def _sec_directory():
 
 
 # Retry outages after five minutes without shortening the successful SEC cache.
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=300, max_entries=1, show_spinner=False)
 def get_company_directory():
     """Return pinned symbols first, then the rest in ticker order."""
     try:
@@ -777,7 +793,7 @@ QUOTE_COOLDOWN = 60
 SAVED_QUOTE_SECONDS = 86400
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=512, show_spinner=False)
 def yahoo_quote(symbol):
     """One attempt. A refused or empty response raises, so only real quotes are ever cached."""
     _YahooErrors.seen.text = ""
@@ -917,9 +933,11 @@ def quote(symbol, issues):
     """
     memory = _last_good()
     saved, failures, now = memory["quotes"], memory["failures"], time.time()
+    with _memory_lock:  # Other threads add failures, and a dict cannot change size during a loop.
+        recent = list(failures.values())
     if now - failures.get(symbol, 0) < QUOTE_COOLDOWN:
         delays = ()  # This symbol just failed. Do not ask again on every rerun.
-    elif any(now - at < QUOTE_COOLDOWN for at in failures.values()):
+    elif any(now - at < QUOTE_COOLDOWN for at in recent):
         delays = (0,)  # Yahoo is refusing other symbols, so skip the retries.
     else:
         delays = QUOTE_BACKOFF
@@ -933,14 +951,14 @@ def quote(symbol, issues):
         except Exception as exc:
             LOG.warning("Yahoo quote for %s did not load (attempt %d of %d), using saved details if needed. %s",
                         symbol, attempt, len(delays), yahoo_error(exc))
-            failures[symbol] = time.time()
+            _remember(failures, symbol, time.time())
         else:
             failures.pop(symbol, None)
             if not quote_complete(info) and snapshot_entry(symbol):
                 LOG.warning("Yahoo quote for %s is incomplete, using the saved snapshot", symbol)
                 yahoo_quote.clear(symbol)  # Ask again next time instead of reusing the thin answer.
                 break
-            saved[symbol] = (time.time(), dict(info))  # Callers add fields to the quote they receive.
+            _remember(saved, symbol, (time.time(), dict(info)))  # Callers add fields to the quote they receive.
             return pence_to_pounds(info)
     issues.append(f"{symbol} quote details unavailable")
     chart, entry = chart_quote(symbol), snapshot_entry(symbol)
@@ -1226,6 +1244,19 @@ def _last_good():
     return {"sets": {}, "rows": {}, "quotes": {}, "failures": {}}
 
 
+LAST_GOOD_LIMIT = 256
+_memory_lock = threading.Lock()
+
+
+def _remember(store, key, value):
+    """Save as the newest entry and drop the oldest past the limit, so memory stays bounded."""
+    with _memory_lock:
+        store.pop(key, None)
+        store[key] = value
+        while len(store) > LAST_GOOD_LIMIT:
+            del store[next(iter(store))]
+
+
 def _load_peer(symbol):
     """Return (row, problem, stale). Keep the last good row when a refresh fails."""
     saved = _last_good()["rows"]
@@ -1242,7 +1273,7 @@ def _load_peer(symbol):
         if symbol in saved:
             return saved[symbol], None, True
         return None, f"Could not load data for '{symbol}'.", True
-    saved[symbol] = row
+    _remember(saved, symbol, row)
     return row, None, False
 
 
@@ -1291,7 +1322,8 @@ def peers_table(symbol, custom, issues):
     else:
         saved = _last_good()["sets"]
         try:
-            choice = saved[symbol] = resolve_peers_universal(symbol)
+            choice = resolve_peers_universal(symbol)
+            _remember(saved, symbol, choice)
         except Exception as exc:
             LOG.warning("Peer selection for %s will be retried. %s", symbol, yahoo_error(exc))
             status["incomplete"] = True
@@ -1433,7 +1465,14 @@ def historical_multiples(years, prices):
 def yahoo_snapshot(symbol):
     """Fetch annual history and the latest trailing income and cash flows."""
     issues = []
-    ticker = yf.Ticker(symbol)
+    try:
+        ticker = yf.Ticker(symbol)
+    except Exception as exc:
+        # An ISIN is looked up at once. Without an answer, report it like any other unknown ticker.
+        LOG.warning("Ticker %s could not be resolved. %s", symbol, yahoo_error(exc))
+        none = pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+        prices = dict(price_action(none, none), spy_close=none)
+        return {"quote_unavailable": True}, prices, [], {}, {}, analyst_consensus({}), [], [f"{symbol} lookup unavailable"]
     with ThreadPoolExecutor(max_workers=2) as executor:
         benchmark = executor.submit(history, "SPY", issues)
         info = quote(symbol, issues)

@@ -13,6 +13,13 @@ import data_fetcher as fetch
 import finnhub_quotes as finnhub
 import main as ui
 
+
+def _raise(name, exc):
+    raise exc
+
+
+ui.report_failure = _raise  # The page's safety nets must not hide a crash from these tests.
+
 QUOTE = dict(c=310.0, d=3.0, dp=.98, h=312.0, l=305.0, o=306.0, pc=307.0, t=1798500000)
 PROFILE = dict(name="Apple Inc", currency="USD", exchange="NASDAQ NMS - GLOBAL MARKET", finnhubIndustry="Technology",
                marketCapitalization=4_650_000.0, shareOutstanding=15_000.0, ticker="AAPL", country="US")

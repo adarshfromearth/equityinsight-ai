@@ -14,6 +14,13 @@ import data_fetcher as fetch
 import main as ui
 import news_summary
 
+
+def _raise(name, exc):
+    raise exc
+
+
+ui.report_failure = _raise  # The page's safety nets must not hide a crash from these tests.
+
 HOLDERS = dict(held=.665, saved_at="2026-12-30T06:02:38Z", institutions=[dict(Holder="Blackrock Inc.", pctHeld=.0796)],
                funds=[dict(Holder="Example Index Fund", pctHeld=.0319)])
 

@@ -1,8 +1,11 @@
 """Streamlit presentation, local PDF extraction and downloadable research memo."""
 import re
 from inspect import signature
+from contextlib import contextmanager
+from functools import lru_cache
 import json
 import hashlib
+import logging
 import math
 import time
 from urllib.parse import quote
@@ -43,7 +46,9 @@ from analyzer import business_quality, business_signals, held_share, thesis_stan
 from data_fetcher import statement_fcf, verify_yahoo_symbol
 from analyzer import generate_hybrid_report, research_pdf
 from dcf_model import forward_fcf, growth_ceiling, wacc_floor, default_dcf_rates, fmt_currency, solve_implied_growth_rate, build_dcf_sensitivity_grid, run_forward_dcf
-from data_fetcher import get_stock_data, is_financial, number
+from data_fetcher import _MAJOR_COMPANIES, get_stock_data, is_financial, number
+
+LOG = logging.getLogger(__name__)
 
 THEME = {
     "canvas": "#141415",
@@ -654,6 +659,21 @@ html,.stApp [data-testid="stMain"] {scroll-behavior:smooth}
 )
 
 
+def report_failure(name, exc):
+    """Keep the details in the log. Tests replace this to raise, so a caught crash still fails them."""
+    LOG.error("%s did not load", name, exc_info=exc)
+
+
+@contextmanager
+def section_guard(name):
+    """Show a short notice instead of losing the page. Streamlit's rerun and stop signals pass through."""
+    try:
+        yield
+    except Exception as exc:
+        report_failure(name, exc)
+        st.warning(f"{name} could not be shown right now. Please try again in a few minutes.")
+
+
 @st.cache_data(ttl=3600, max_entries=64, show_spinner=False)
 def snapshot(symbol, peers):
     """Cache quotes, screened peers and the resolved annual, quarterly and trailing history together."""
@@ -664,6 +684,18 @@ def snapshot(symbol, peers):
 def dossier(data, *, report_date=None, **context):
     """Cache the three-page report by snapshot and Eastern report date."""
     return research_pdf(data, **context)
+
+
+def pdf_button(data, report_date, context=None, **options):
+    """The PDF is built on every load, so a failure must cost only the button."""
+    try:
+        content = dossier(data, report_date=report_date, **context or {})
+    except Exception as exc:
+        report_failure("The PDF report", exc)
+        st.caption("PDF unavailable right now. The rest of the report is unaffected.")
+        return
+    st.download_button("Export PDF Report", data=content, key="pack_pdf", mime="application/pdf",
+                       file_name=f"{data['ticker']}_EquityInsight_AI_Report_{report_date.isoformat()}.pdf", **options)
 
 
 def fmt(value, suffix="", decimals=2, signed=False):
@@ -820,10 +852,15 @@ def sync_ticker_query():
     return qp_from
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(ttl=86400, max_entries=1, show_spinner=False)
 def _security_index():
-    path = Path(__file__).with_name("search_stocks.json")
-    return _normalize_directory(json.loads(path.read_text(encoding="utf-8")))
+    for name in ("search_stocks.json", "sec_companies.json"):
+        try:
+            if index := _normalize_directory(json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))):
+                return index
+        except (OSError, ValueError, AttributeError) as exc:
+            LOG.warning("Search list %s unavailable: %s", name, exc)
+    return _normalize_directory(_MAJOR_COMPANIES)
 
 
 def _normalize_directory(universe):
@@ -1419,7 +1456,7 @@ def scorecard_html(data, *, quote=True):
     </section>"""
 
 
-def executive(data, report, analyst, fii_summary=None):
+def executive(data, report, analyst, fii_summary=None, insider_filings=None):
     """Four pillars that answer "should I care, and why?", then the working behind them in closed sections."""
     data = prepare_snapshot(data)
     valuation, metrics = data["headline"], data["canonical_metrics"]
@@ -1440,7 +1477,7 @@ def executive(data, report, analyst, fii_summary=None):
     with matrix, st.spinner("Reading recent news and filings…"):
         scan, peers = st.session_state.get(f"annual_scan_{ticker}"), rival_scorecard(data)
         funds = fii_summary if fii_summary is not None else cached_fii(ticker, data.get("shares_outstanding"))
-        insider = cached_insider_filings(ticker, date.today())
+        insider = insider_filings() if insider_filings else cached_insider_filings(ticker, date.today())
         rivals = [{key: row.get(key) for key in ("Ticker", "Company")} for row in data["peers"].to_dict("records")]
         # The PDF reads the same points from the snapshot.
         data["business_signals"] = cached_business_signals(ticker, data.get("name"), data.get("news") or [], rivals,
@@ -1462,13 +1499,9 @@ def executive(data, report, analyst, fii_summary=None):
         research_status(data, scan or {}, peers)
         with st.popover("Export Report"):
             report_date = datetime.now(ZoneInfo("America/New_York")).date()
-            st.download_button(
-                "Export PDF Report", key="pack_pdf", type="secondary", icon=":material/download:",
-                help="Downloads a formatted executive PDF briefing with risks, consensus, and valuation.",
-                data=dossier(data, report_date=report_date, **context),
-                file_name=f"{ticker}_EquityInsight_AI_Report_{report_date.isoformat()}.pdf",
-                mime="application/pdf", width="content", on_click="ignore",
-            )
+            pdf_button(data, report_date, context, type="secondary", icon=":material/download:",
+                       help="Downloads a formatted executive PDF briefing with risks, consensus, and valuation.",
+                       width="content", on_click="ignore")
 
     with st.container(key="pillar_details", gap="small"):
         st.html('<h3 class="module-heading">Details behind the verdict</h3>')
@@ -1877,6 +1910,7 @@ def period_controls(data):
 
 
 @st.fragment
+@section_guard("Financial history")  # A fragment reruns alone, outside the page's own guard.
 def financial_history(data):
     """The trend chart and the full statements. One period control drives both."""
     currency = data.get("financial_currency") or data.get("currency")
@@ -2026,7 +2060,8 @@ def business_modules(data, report, details, analyst):
     with st.expander(module_label("Wall Street targets and insider activity", average)):
         _street_cards(data, signal, analyst)
     with st.expander("Company overview and growth outlook"):
-        st.html(details)
+        if details:  # Empty when the executive summary failed to load.
+            st.html(details)
         business_model(report)
 
 
@@ -2046,7 +2081,8 @@ def sales_and_ownership(data, report, analyst, fii_summary):
     if year is not next(iter(data["financials"]), year):
         st.caption(f"Based on {fiscal(year)}, the latest complete annual report.")
     with st.container(key="pillar_ownership", gap="small"):
-        stakeholder_moves(data["ticker"], analyst, with_ownership(fii_summary, data))
+        with section_guard("Insider and fund activity"):
+            stakeholder_moves(data["ticker"], analyst, with_ownership(fii_summary, data))
         holders = len(data["institutions"]) + len(data["funds"])
         with st.expander(module_label("Institutional and fund holders", f"{holders} records" if holders else None)):
             ownership(data, report)
@@ -2442,6 +2478,7 @@ def earnings_analysis(ticker, pasted, upload, cache):
 
 
 @st.fragment
+@section_guard("Latest earnings")
 def earnings_panel(ticker, currency):
     cache = st.session_state.setdefault("earnings_summaries", {})
     selected = f"earnings_selected_{ticker}"
@@ -2711,15 +2748,30 @@ def trade_table(rows):
         <tbody>{''.join(lines)}</tbody></table></div>""")
 
 
-@st.cache_data(ttl=3600, show_spinner="Reading 10-K risk factors...")
+@st.cache_data(ttl=3600, max_entries=256, show_spinner="Reading 10-K risk factors...")
 def cached_risk_themes(symbol):
     from risk_diff import risk_factor_themes
     return risk_factor_themes(symbol)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+class _NotCached(Exception):
+    """Carries a temporary failure out of a cached function, because exceptions are never cached."""
+
+
+@st.cache_data(ttl=3600, max_entries=128, show_spinner=False)
+def _insider_filings(symbol, today):
+    result = insiders.insider_activity(symbol, today)
+    if result.get("temporary") or result.get("unavailable"):
+        raise _NotCached(result)
+    return result
+
+
 def cached_insider_filings(symbol, today):
-    return insiders.insider_activity(symbol, today)
+    """Cache real answers for an hour. An outage is asked about again on the next load."""
+    try:
+        return _insider_filings(symbol, today)
+    except _NotCached as exc:
+        return exc.args[0]
 
 
 def filing_notices(notices):
@@ -2769,12 +2821,17 @@ def fii_move(delta):
     return fmt_signed_currency(delta)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=128, show_spinner=False)
+def _fii_summary(symbol, shares):
+    return fii.get_fii_summary(symbol, shares)
+
+
 def cached_fii(symbol, shares):
-    """Cache quarterly ownership, active manager counts and adjacent-quarter changes."""
+    """Cache quarterly ownership, active manager counts and adjacent-quarter changes, but never an error."""
     try:
-        return fii.get_fii_summary(symbol, shares)
-    except (fii.requests.RequestException, fii.sqlite3.Error, ValueError):
+        return _fii_summary(symbol, shares)
+    except Exception as exc:  # Yahoo, OpenFIGI and SQLite each raise their own types.
+        LOG.warning("Foreign fund data for %s did not load (%s)", symbol, type(exc).__name__)
         return {"status": "error"}
 
 
@@ -3050,7 +3107,7 @@ def main():
         with st.container(key="section_heading_dashboard"):
             st.markdown("**Overview** Price, dividend yield and trend for this fund.")
         with st.container(key="section_body_dashboard", gap="small"):
-            render_section("Overview", symbol, analyst, qp_from)
+            guarded_section("Overview", symbol, analyst, qp_from)
         return
     with st.container(key="research_sections", gap="small"):
         supported = signature(st.segmented_control).parameters
@@ -3065,7 +3122,17 @@ def main():
     # Clear the prior section before a slow provider can leave stale cards under the new title.
     body = st.empty()
     with body.container(key=f"section_body_{icon}", gap="small"):
+        guarded_section(section, symbol, analyst, qp_from)
+
+
+def guarded_section(section, symbol, analyst, qp_from):
+    """Last resort for errors outside a panel, such as while loading or valuing the company."""
+    try:
         render_section(section, symbol, analyst, qp_from)
+    except Exception as exc:
+        report_failure(f"{section} for {symbol}", exc)
+        st.warning(f"{section} could not be shown for {symbol} right now. Please try again in a few minutes.")
+        page_footer({})
 
 
 ISSUES_URL = "https://github.com/adarshfromearth/equityinsight-ai/issues"
@@ -3129,9 +3196,7 @@ def render_section(section, symbol, analyst, qp_from):
                        f"Dividend yield {fmt(data.get('dividend_yield_pct'), '%')}")
             price_chart(data)
             today = datetime.now(ZoneInfo("America/New_York")).date()
-            st.download_button("Export PDF Report", data=dossier(data, report_date=today), key="pack_pdf",
-                               file_name=f"{symbol}_EquityInsight_AI_Report_{today.isoformat()}.pdf",
-                               mime="application/pdf")
+            pdf_button(data, today)
             page_footer(data)
             return
         # Reserve the title's place above the peer controls. Its figures need the prepared snapshot.
@@ -3153,28 +3218,39 @@ def render_section(section, symbol, analyst, qp_from):
         custom = any(abs(a - b) > 1e-8 for a, b in zip(rates, data["dcf_rates"]))
         quote_bar(prepare_snapshot(data, rates=rates) if custom else data,
                   (data.get("sector"), "Your custom estimate" if custom else ""), slot=slot)
+    # One lookup per run, because a failed one is not cached.
+    insider_filings = lru_cache(lambda: cached_insider_filings(symbol, date.today()))
     if section == "Overview":
-        details = executive(data, report, analyst, fii_summary)
+        details = ""
+        with section_guard("The executive summary"):
+            details = executive(data, report, analyst, fii_summary, insider_filings)
         with st.container(key="pillar_context", gap="small"):
             st.html('<h3 class="module-heading">News, targets and background</h3>')
-            with st.expander(module_label("Latest news and catalysts", f"{len(data['news'])} headlines" if data["news"] else None)):
+            with section_guard("Latest news"), st.expander(
+                    module_label("Latest news and catalysts", f"{len(data['news'])} headlines" if data["news"] else None)):
                 latest_news(symbol, data["news"])
-            with st.expander("Key drivers and signals"):
+            with section_guard("Key drivers and signals"), st.expander("Key drivers and signals"):
                 render_top_drivers(data)
-                signal_strip(build_proactive_signals(data["canonical_metrics"], fii_summary,
-                                                     cached_insider_filings(symbol, date.today()), result))
-            business_modules(data, report, details, analyst)
+                signal_strip(build_proactive_signals(data["canonical_metrics"], fii_summary, insider_filings(), result))
+            with section_guard("Targets and company background"):
+                business_modules(data, report, details, analyst)
     elif section == "Financials":
-        financials(data)
+        with section_guard("Financials"):
+            financials(data)
     elif section == "Valuation & Peers":
-        valuation_sensitivity(data, analyst)
-        peer_comparison(data, report, analyst)
+        with section_guard("Valuation"):
+            valuation_sensitivity(data, analyst)
+        with section_guard("Peer comparison"):
+            peer_comparison(data, report, analyst)
     elif section == "Filings & Earnings":
         earnings_panel(symbol, data.get("currency"))
-        risk_detector(symbol, analyst)
-        filing_trail(data, analyst)
+        with section_guard("Annual report changes"):
+            risk_detector(symbol, analyst)
+        with section_guard("Recent SEC filings"):
+            filing_trail(data, analyst)
     elif section == "Sales & Ownership":
-        sales_and_ownership(data, report, analyst, fii_summary)
+        with section_guard("Sales and ownership"):
+            sales_and_ownership(data, report, analyst, fii_summary)
     page_footer(data)
 
 

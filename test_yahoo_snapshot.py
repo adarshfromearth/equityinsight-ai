@@ -17,6 +17,13 @@ import build_yahoo_snapshot as build
 import data_fetcher as fetch
 import main as ui
 
+
+def _raise(name, exc):
+    raise exc
+
+
+ui.report_failure = _raise  # The page's safety nets must not hide a crash from these tests.
+
 REAL_SLEEP = fetch.time.sleep
 
 

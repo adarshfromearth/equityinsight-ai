@@ -198,10 +198,11 @@ def _resolve(db, ticker):
     # OpenFIGI returns FIGIs, not proprietary identifiers. Crosswalk against
     # optional SEC FIGIs or validate the North American ISIN in the same batch.
     import yfinance as yf
+    missed = None
     try:
         isin = yf.Ticker(ticker).isin or ""
-    except (requests.RequestException, ValueError, KeyError, TypeError):
-        isin = ""
+    except Exception as exc:  # Yahoo's rate limit and curl_cffi errors are not requests exceptions.
+        isin, missed = "", exc
     jobs = [dict(idType="TICKER", idValue=ticker, exchCode="US", marketSecDes="Equity")]
     if len(isin) == 12 and isin[:2] in ("US", "CA"):
         jobs.append(dict(idType="ID_ISIN", idValue=isin, exchCode="US"))
@@ -209,16 +210,20 @@ def _resolve(db, ticker):
     response.raise_for_status()
 
     def ids(result):
-        return {row[k] for row in result.get("data", [])
+        return {row[k] for row in result.get("data") or []
                 for k in ("figi", "compositeFIGI", "shareClassFIGI") if row.get(k)}
 
     results = response.json()
+    if not isinstance(results, list) or not results or not all(isinstance(r, dict) for r in results):
+        raise ValueError("Unexpected OpenFIGI reply")
     figis = ids(results[0])
     candidates = {c for figi in figis for c, in db.execute(
         "SELECT cusip FROM identifiers WHERE figi=?", (figi,))}
     if len(jobs) == 2 and len(results) == 2 and figis & ids(results[1]):
         candidates.add(isin[2:-1])
     if len(candidates) != 1:
+        if missed:  # Half the evidence is missing, so this is an outage rather than an unknown security.
+            raise ValueError("ISIN lookup unavailable") from missed
         return None
     cusip = candidates.pop()
     with db:
