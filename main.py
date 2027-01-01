@@ -370,8 +370,10 @@ ul.kpi-tests li {font-size:14px;line-height:20px}
 .ei-card .ei-quote {grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.4fr)}
 .ei-card .ei-quote strong {display:block;font-size:20px;line-height:32px;color:var(--tone,var(--text))}
 .ei-card .ei-quote>div:first-child strong {font-size:28px}
-.ei-card .ei-quote .ei-conviction {font-size:14px;line-height:20px}
-.ei-conviction span {white-space:nowrap}
+/* The dot sits in a 16px gutter. When the conviction wraps, its dot lands left of the clip edge and disappears. */
+.ei-call {display:block;margin-left:-16px;text-indent:16px;clip-path:inset(0 0 0 16px)}
+.ei-conviction {display:inline-block;text-indent:0;white-space:nowrap;font-size:14px;line-height:20px}
+.ei-conviction span {display:inline-block;width:16px;text-align:center}
 .ei-card .ei-range {margin:4px 0 0}
 .pillar-title {display:block;font-size:20px;line-height:28px;font-weight:600;margin:4px 0}
 .ei-card details {padding:12px 16px;border-top:var(--hairline);color:var(--muted);font-size:12px;line-height:16px;overflow:auto}
@@ -1300,7 +1302,7 @@ def verdict_card(data):
     fair = quote["Estimated Fair Value"]
     conviction = escape(view["conviction_label"])
     # Split estimates read as one badge, so the HOLD is never seen without its low conviction.
-    call = (f'{view["stance"]}<span class="ei-conviction"> · <span>{conviction}</span></span>', "") if view["split"] else (
+    call = (f'<span class="ei-call">{view["stance"]}<span class="ei-conviction"><span> · </span>{conviction}</span></span>', "") if view["split"] else (
         view["stance"], f'<small class="ei-range">{conviction}</small>')
     cells = [
         ("Stance", call[0], stance, call[1]),
