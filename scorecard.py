@@ -162,4 +162,5 @@ def scorecard(data):
     # Funds and bare inputs have no thesis to match.
     view = thesis_stance(data) if metrics and data.get("headline") and not fund_label(data) else {}
     return dict(stance=view.get("stance"), conviction_label=view.get("conviction_label"), stance_label=view.get("stance_label", ""),
+                split=view.get("split", False),
                 risk_basis=risk_basis, quote=quote, factors=factors, composite=_letter(scores) if len(scores) >= 3 else "N/A", risk=risk, details=details)

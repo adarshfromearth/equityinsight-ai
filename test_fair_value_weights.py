@@ -22,14 +22,20 @@ def blend(dcf=None, comps=None, consensus=None, price=100, **extra):
     return [round(p["weight"], 6) for p in result["components"]], result
 
 
-def stance(dcf=None, comps=None, consensus=None, price=100, **extra):
-    """The stance, thesis and stored snapshot for a company with exactly these estimates."""
+def prepared(dcf=None, comps=None, consensus=None, price=100, **extra):
+    """The stored snapshot for a company with exactly these estimates."""
     data = analyzer.prepare_snapshot(company(comps, consensus, price, **extra))
     result = model.compute_blended_fair_value(data, dcf)
     fair = result["blended_fair_value"]
     data["headline"].update(result, fair=fair, upside=result["upside_pct"],
                             valuation_gap_pct=model.valuation_gap_pct(price, fair))
     data["canonical_metrics"].update(upside=result["upside_pct"], estimated_fair_value=fair)
+    return data
+
+
+def stance(*estimates, **extra):
+    """The stance and thesis for a company with exactly these estimates."""
+    data = prepared(*estimates, **extra)
     return analyzer.thesis_stance(data), analyzer.build_executive_thesis(data)["thesis_text"]
 
 
@@ -128,6 +134,69 @@ class WeightTests(unittest.TestCase):
                 self.assertEqual((view["stance"], view["conviction_label"]), ("HOLD", "Low conviction"))
                 self.assertIn(" a HOLD for now", text)
         self.assertIn("estimates are widely split", stance(100, 300, 180, 150)[0]["stance_label"])
+
+    def test_split_hold_is_shown_without_a_buy_or_sell_color(self):
+        import re
+        from unittest.mock import patch
+        import main as ui
+
+        def shown(*estimates, price):
+            """The upside color and the text of the verdict card and the quote bar."""
+            data = prepared(*estimates, price=price)
+            with patch.object(ui, "st") as display:
+                ui.quote_bar(data, slot=display)
+            bar, card = display.html.call_args.args[0], ui.verdict_card(data)
+            colors = [re.search(pattern, html)[1] for pattern, html in (
+                (r'side</small><strong style="--tone:([^"]+)"', card), (r'<b style="--tone:([^"]+)"', bar))]
+            return colors, [re.sub("<[^>]+>", "", html) for html in (card, bar)]
+
+        for price in (100, 400):  # Large upside, then large downside.
+            colors, texts = shown(100, 300, 180, price=price)
+            self.assertEqual(colors, [ui.THEME["muted"]] * 2)
+            for text in texts:
+                self.assertIn("HOLD · Low conviction", text)
+        for estimates, tone in (((130, 125, 120), "emerald"), ((75, 70, 72), "rose")):
+            colors, texts = shown(*estimates, price=100)
+            self.assertEqual(colors, [ui.THEME[tone]] * 2)
+            self.assertNotIn("conviction", texts[1])
+
+    def test_split_hold_is_neutral_in_the_valuation_card_popover_and_pdf(self):
+        import re
+        from io import BytesIO
+        from unittest.mock import patch
+        from pypdf import PdfReader
+        import main as ui
+
+        for estimates, price, tone in (((100, 300, 180), 100, "muted"), ((100, 300, 180), 400, "muted"),
+                                       ((130, 125, 120), 100, "emerald"), ((75, 70, 72), 100, "rose")):
+            with self.subTest(estimates=estimates, price=price):
+                data = prepared(*estimates, price=price)
+                valuation, split = data["headline"], analyzer.thesis_stance(data)["split"]
+                self.assertEqual(split, tone == "muted")
+                with patch.object(ui, "st") as display:
+                    ui.comparison_card(valuation, "USD", split=split)
+                    ui.valuation_popovers(valuation, "USD", split=split)
+                html = " ".join(call.args[0] for call in display.html.call_args_list)
+                self.assertIn(f'<b style="color:{ui.THEME[tone]}">', html)
+                self.assertIn(f'<strong style="color:{ui.THEME[tone]}">', html)
+                page = PdfReader(BytesIO(analyzer.research_pdf(data))).pages[0].get_contents().get_data().decode("latin-1")
+                for shown in (analyzer.signed_percent(valuation["upside"]), analyzer.classify_valuation(valuation["upside"])["label"]):
+                    fill = re.findall(r"([\d.]+) ([\d.]+) ([\d.]+) rg", page[:page.index(f"({shown})")])[-1]
+                    self.assertEqual("#" + "".join(f"{round(255 * float(part)):02X}" for part in fill), ui.THEME[tone])
+
+    def test_far_apart_estimates_show_their_range(self):
+        import main as ui
+
+        def text(*estimates):
+            return ui.agreement_text(blend(*estimates)[1], lambda value: f"${value:,.2f}")
+
+        self.assertEqual(text(100, 300, 180), "Models range from $100.00 to $300.00")
+        self.assertEqual(text(None, 180, 100), "Models range from $100.00 to $180.00")
+        # A flagged DCF has no weight, so it is not part of the range.
+        flagged = model.compute_blended_fair_value(company(200, 100), 900, True)
+        self.assertEqual(ui.agreement_text(flagged, str), "Models range from 100.0 to 200.0")
+        self.assertEqual(text(100, 104, 98), "Estimates are close")
+        self.assertEqual(text(None, 110), "Only one estimate available")
 
     def test_heavy_capex_still_explains_a_low_dcf(self):
         heavy = dict(ttm_statement=dict(cfo=100, capex=-69))

@@ -166,7 +166,7 @@ def test_blended_fair_value():
         ui.estimate_breakdown(dict(result, raw_dcf_fair_value=80), str)
         display.write.assert_called_once_with("40% Future cash · 40% Rivals · 20% Analysts")
         display.caption.assert_any_call("Future cash alone, before adjustments · 80")
-        display.caption.assert_any_call(result["agreement_level"])
+        display.caption.assert_any_call("Models range from 80.0 to 150.0")
         assert all(str(p["value"]) in display.html.call_args.args[0] for p in result["components"])
     flagged = model.compute_blended_fair_value(data, 10000, True)
     assert flagged["components"][0]["weight"] == 0
@@ -509,7 +509,10 @@ def check_stance_sync(data, pdf_text=None):
     # On the Overview only the verdict card states the call, so it must match the thesis and the PDF.
     if data.get("headline"):
         verdict = unescape(ui.verdict_card(data))
-        assert f">{stance}</strong>" in verdict and f">{conviction}</small>" in verdict
+        if card["split"]:
+            assert f"{stance} · {conviction}</strong>" in re.sub("</?span[^>]*>", "", verdict)
+        else:
+            assert f">{stance}</strong>" in verdict and f">{conviction}</small>" in verdict
         if thesis["upside_pct"] is not None:
             assert f'>{analyzer.classify_valuation(thesis["upside_pct"])["label"]}</span>' in verdict
     if pdf_text:

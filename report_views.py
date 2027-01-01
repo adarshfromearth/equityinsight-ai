@@ -242,7 +242,8 @@ def pdf(b):
             elif label == "Estimated Fair Value":
                 ink = GOLD
             elif label in ("Fair Value Upside", "Verdict"):
-                ink = badge["color"][1:]
+                # Split estimates force a HOLD, so the gap stays neutral as on the dashboard.
+                ink = CARD_MUTED if card["split"] else badge["color"][1:]
             text(x, 133, 118, 21, display, 14, True, ink)
         if card["stance_label"]:
             text(50, 151, 512, 11, card["stance_label"], 8.5, ink=CARD_TEXT, right=True)

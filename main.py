@@ -37,7 +37,7 @@ from scorecard import fair_value_rule, factor_columns, LABELS, NOTE, scorecard
 from analyzer import classify_valuation, fiscal, VALUATION_THRESHOLD
 from analyzer import blend_lines, build_proactive_signals, build_smart_money_verdict, prepare_snapshot, format_company_title, valid_peer_value, _entry_targets
 from dcf_model import displayed_ttm, fmt_signed_currency, trend_amounts
-from dcf_model import capex_note, dcf_inputs_line, peer_exclusion_note, screen_peers, WEIGHTING_RULE
+from dcf_model import capex_note, dcf_inputs_line, peer_exclusion_note, screen_peers, ESTIMATES_FAR_APART, WEIGHTING_RULE
 from analyzer import build_dollar_of_sales_breakdown, starter_price, kpi_statuses, build_executive_thesis, sales_margin, core_ratio_values, reporting_year, CASH_NOT_USED
 from analyzer import rival_scorecard, peer_is_winner, peer_snapshot, MULTIPLES, format_peer_ratio
 from analyzer import THIN_FALLBACK, statement_periods, quarter_label, SAFETY_LABEL, SAFETY_MATH, SAFETY_HELP, safety_price
@@ -82,6 +82,19 @@ def valuation_color(upside):
     """Green or red for a clear gap to fair value. A fair price stays neutral, never gold."""
     tone = classify_valuation(upside)["tone"]
     return THEME["text" if tone == "gold" else tone]
+
+
+def call_color(upside, split):
+    """The upside color beside the stance. Split estimates force a HOLD, so green or red would suggest a call we do not make."""
+    return THEME["muted"] if split else valuation_color(upside)
+
+
+def agreement_text(valuation, money):
+    """How well the models agree. When they are far apart, the actual range says more than the label."""
+    values = [part["value"] for part in valuation["components"] if part["weight"]]
+    if valuation["agreement_level"] == ESTIMATES_FAR_APART and len(values) >= 2:
+        return f"Models range from {money(min(values))} to {money(max(values))}"
+    return valuation["agreement_level"] or ""
 
 
 STYLE = Template("""
@@ -325,6 +338,7 @@ ul.kpi-tests li {font-size:14px;line-height:20px}
 .quote-bar .quote-pinned {display:none}
 @media(max-width:767px) {
  .quote-bar:not(.quote-repeats) {flex-wrap:wrap}
+ .quote-figures .quote-wide {display:none}
  .quote-repeats .quote-figures {position:absolute;right:0;top:0}
 }
 
@@ -356,6 +370,8 @@ ul.kpi-tests li {font-size:14px;line-height:20px}
 .ei-card .ei-quote {grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.4fr)}
 .ei-card .ei-quote strong {display:block;font-size:20px;line-height:32px;color:var(--tone,var(--text))}
 .ei-card .ei-quote>div:first-child strong {font-size:28px}
+.ei-card .ei-quote .ei-conviction {font-size:14px;line-height:20px}
+.ei-conviction span {white-space:nowrap}
 .ei-card .ei-range {margin:4px 0 0}
 .pillar-title {display:block;font-size:20px;line-height:28px;font-weight:600;margin:4px 0}
 .ei-card details {padding:12px 16px;border-top:var(--hairline);color:var(--muted);font-size:12px;line-height:16px;overflow:auto}
@@ -1060,10 +1076,10 @@ def valuation_note(valuation, money):
     st.html(f'<small style="color:{THEME["text"]}">{escape(warning)}<br>{escape(" · ".join(details))}</small>')
 
 
-def upside_details(valuation, money):
+def upside_details(valuation, money, split=False):
     badge = classify_valuation(valuation.get("upside"))
     valuation_note(valuation, money)
-    st.html(f'<strong style="color:{valuation_color(valuation.get("upside"))}">{badge["label"]}</strong>')
+    st.html(f'<strong style="color:{call_color(valuation.get("upside"), split)}">{badge["label"]}</strong>')
     price, fair = number(valuation.get("price")), number(valuation.get("fair"))
     st.caption("How far our estimate is above or below today’s price.")
     if price and price > 0 and fair is not None:
@@ -1134,7 +1150,7 @@ def estimate_breakdown(valuation, money):
     kpi_rows([(names[p["name"]], money(p["value"])) for p in parts])
     for note in filter(None, [valuation.get("split_note"), *valuation.get("weight_notes", []), *valuation.get("dcf_flags", [])]):
         st.caption(note)
-    st.caption(valuation["agreement_level"])
+    st.caption(_currency_text(agreement_text(valuation, money)))
     st.caption("Peer comparison · " + parts[1]["note"])
     if not valuation.get("valuation_warning"):
         st.caption("Future cash alone, before adjustments · " + money(valuation.get("raw_dcf_fair_value")))
@@ -1144,7 +1160,7 @@ def popover_money(currency):
     return lambda amount: dcf_money(amount, currency or "USD", True) if number(amount) is not None else MISSING_KPI
 
 
-def valuation_popovers(valuation, currency, stance_label=""):
+def valuation_popovers(valuation, currency, stance_label="", split=False):
     """Keep the working behind the scorecard's fair value and upside next to those figures."""
     money = popover_money(currency)
     _, basis = fair_value_card(valuation, currency)
@@ -1153,7 +1169,7 @@ def valuation_popovers(valuation, currency, stance_label=""):
             st.caption(basis)
             estimate_details(valuation, money)
         with st.popover("Upside details"):
-            upside_details(valuation, money)
+            upside_details(valuation, money, split)
             if stance_label:
                 st.caption(stance_label)
 
@@ -1282,14 +1298,18 @@ def verdict_card(data):
     quote, upside = card["quote"], view["upside"]
     stance = {"BUY": THEME["emerald"], "SELL": THEME["rose"]}.get(view["stance"], THEME["text"])
     fair = quote["Estimated Fair Value"]
+    conviction = escape(view["conviction_label"])
+    # Split estimates read as one badge, so the HOLD is never seen without its low conviction.
+    call = (f'{view["stance"]}<span class="ei-conviction"> · <span>{conviction}</span></span>', "") if view["split"] else (
+        view["stance"], f'<small class="ei-range">{conviction}</small>')
     cells = [
-        ("Stance", view["stance"], stance, f'<small class="ei-range">{escape(view["conviction_label"])}</small>'),
-        ("Estimated fair value", fair, THEME["muted" if fair == "N/A" else "text"], ""),
-        ("Upside" if upside is None or upside >= 0 else "Downside", quote["Fair Value Upside"], valuation_color(upside),
+        ("Stance", call[0], stance, call[1]),
+        ("Estimated fair value", escape(fair), THEME["muted" if fair == "N/A" else "text"], ""),
+        ("Upside" if upside is None or upside >= 0 else "Downside", escape(quote["Fair Value Upside"]), call_color(upside, view["split"]),
          "" if upside is None else f'<span class="tag">{escape(quote["Verdict"])}</span>'),
-        ("Current share price", quote["Current Share Price"], THEME["text"], share_price_context(data)),
+        ("Current share price", escape(quote["Current Share Price"]), THEME["text"], share_price_context(data)),
     ]
-    grid = "".join(f'<div><small>{label}</small><strong style="--tone:{tone}">{escape(value)}</strong>{note}</div>'
+    grid = "".join(f'<div><small>{label}</small><strong style="--tone:{tone}">{value}</strong>{note}</div>'
                    for label, value, tone, note in cells)
     return f"""
     <section class="ei-card" aria-label="Verdict and valuation">
@@ -1337,10 +1357,13 @@ def quote_bar(data, details=(), *, repeats=False, slot=st):
     price, upside, verdict = (quote[key] for key in ("Current Share Price", "Fair Value Upside", "Verdict"))
     figures = "" if price == "N/A" else f"<b>{escape(price)}</b>"
     if upside != "N/A":
-        color = valuation_color(data["canonical_metrics"].get("upside"))
-        figures += f'<b style="--tone:{color}">{escape(upside)}</b><span class="tag">{escape(verdict)}</span>'
+        color = call_color(data["canonical_metrics"].get("upside"), card["split"])
+        # The longer HOLD badge needs the verdict's space on phones.
+        tag = "tag quote-wide" if card["split"] else "tag"
+        figures += f'<b style="--tone:{color}">{escape(upside)}</b><span class="{tag}">{escape(verdict)}</span>'
         if card["stance_label"]:
-            figures += f'<span class="tag" title="{escape(card["stance_label"])}">{escape(card["stance"])}</span>'
+            call = f'{card["stance"]} · {card["conviction_label"]}' if card["split"] else card["stance"]
+            figures += f'<span class="tag" title="{escape(card["stance_label"])}">{escape(call)}</span>'
     if data.get("quote_source") == "finnhub":
         details = (*details, "Quote: Finnhub")
     elif data.get("quote_source") == "snapshot":
@@ -1507,7 +1530,7 @@ def executive(data, report, analyst, fii_summary=None, insider_filings=None):
         st.html('<h3 class="module-heading">Details behind the verdict</h3>')
         with st.expander(module_label("Scorecard and fair value workings", f"Composite {scorecard(data)['composite']}")):
             st.html(scorecard_html(data, quote=False))
-            valuation_popovers(valuation, data.get("currency"), metrics["stance_label"])
+            valuation_popovers(valuation, data.get("currency"), metrics["stance_label"], thesis_stance(data)["split"])
         with st.expander("Financial health and cash flow"):
             health_cards(data, report, analyst)
             health_groups(data["forensics"])
@@ -1631,18 +1654,18 @@ def apply_preset(prefix, presets):
         st.session_state[prefix + key] = round(rate * 100, 8)
 
 
-def comparison_card(valuation, currency, label="Estimated fair value", rule=""):
+def comparison_card(valuation, currency, label="Estimated fair value", rule="", split=False):
     """The estimate and its gap to today's price, above the 52-week rule. The quote bar carries the price."""
     gap = valuation["valuation_gap_pct"]
     change = ""
     if gap is not None:
         direction = "upside" if gap > 0 else "downside" if gap < 0 else "at fair value"
-        change = f'<b style="color:{valuation_color(valuation["upside"])}">{signed_percent(100 * gap)} {direction}</b>'
+        change = f'<b style="color:{call_color(valuation["upside"], split)}">{signed_percent(100 * gap)} {direction}</b>'
     st.html(f"""
     <section class="ei-card" aria-label="{escape(label)}">
       <div class="estimate-head"><small>{escape(label)}</small>
         <strong>{escape(starter_price(valuation["fair"], currency))}</strong>{change}
-        <small>{escape(valuation["agreement_level"] or "")}</small></div>{rule}
+        <small>{escape(agreement_text(valuation, lambda value: starter_price(value, currency)))}</small></div>{rule}
     </section>""")
 
 
@@ -1673,7 +1696,7 @@ def valuation_sensitivity(data, analyst):
         valuation_note(valuation, lambda value: starter_price(value, currency))
         rule = value_rule_html(data, label, amounts=False)
         if valuation["fair"] is not None:
-            comparison_card(valuation, currency, label, rule)
+            comparison_card(valuation, currency, label, rule, thesis_stance(data)["split"])
         elif rule:
             st.html(f'<section class="ei-card">{rule}</section>')
         if valuation["fair"] is None and not adjustable:
