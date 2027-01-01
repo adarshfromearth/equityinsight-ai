@@ -30,6 +30,11 @@ def annual_fcf(data):
     return number(data.get("free_cash_flow"))
 
 
+def displayed_ttm(data):
+    """The trailing statement to show, with every figure covering the same 12 months."""
+    return data["ttm_aligned"] if "ttm_aligned" in data else data.get("ttm_statement")
+
+
 def latest_quarters(frame):
     """Four distinct, consecutive reporting dates, newest first."""
     if not isinstance(frame, pd.DataFrame) or frame.empty:
@@ -644,7 +649,7 @@ def dcf_inputs_line(data, dcf):
     pair = _cash_and_capex(row)
     if pair and abs(pair[0] - pair[1] - base) <= .01 * abs(base):
         line += f" · Operating cash flow {money(pair[0])} − CapEx {money(pair[1])}"
-    latest = data.get("ttm_statement") or {}
+    latest = displayed_ttm(data) or {}
     shown = number(latest.get("reported_fcf"))
     if shown is not None and abs(shown - base) > .02 * max(abs(shown), abs(base)) and not dcf.get("normalized"):
         until = f" to {latest['fiscal_date']}" if latest.get("fiscal_date") else ""

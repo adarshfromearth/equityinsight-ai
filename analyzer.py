@@ -3,7 +3,7 @@ from collections import Counter
 from display_text import is_missing, signed_percent
 from news_summary import thesis_amounts
 from statistics import median
-from data_fetcher import fund_label, FUND_NOTICE, price_to_book, statement_fcf, annual_ratios, forward_pe_multiple, valid_peer_value
+from data_fetcher import fund_label, FUND_NOTICE, price_to_book, statement_fcf, trailing_statement, annual_ratios, forward_pe_multiple, valid_peer_value
 import dcf_model
 from dcf_model import fair_value_upside, fmt_signed_currency, valuation_gap_pct, valuation_warning, OUTLIER
 from datetime import datetime
@@ -532,6 +532,16 @@ def canonical_metrics(data):
                                             ("reported_fcf", "Free Cash Flow", "free_cash_flow", "capex"))
     metrics["cash_period"] = "TTM" if trailing_flow else "Annual" if annual_flow else "Latest available"
     sales = data.get("ttm_revenue") if trailing_flow else row.get("revenue") if annual_flow else None
+    if trailing_flow and "ttm_aligned" in data:
+        # The newest revenue can cover a later 12 months than the cash flow, so match the period first.
+        aligned, end = data["ttm_aligned"] or {}, data.get("fcf_period_end")
+        if end:
+            quarters = [q for q in data.get("quarterly_financials") or [] if q["fiscal_date"] <= end]
+            aligned = trailing_statement(quarters, aligned=True) or {}
+            sales = aligned.get("revenue") if aligned.get("fiscal_date") == end else None
+        else:
+            flow = statement_fcf(aligned)
+            sales = aligned.get("revenue") if None not in (flow, fcf) and abs(flow - fcf) <= .001 * abs(fcf) else None
     metrics["fcf_margin"] = percent(ratio(fcf, number(sales)))
     metrics["reported_capex"] = number(row.get("capex")) if annual_flow else None
     metrics["profit_period"] = "TTM" if trailing else "Annual"
@@ -1737,18 +1747,26 @@ def quarter_label(row, short=False):
 
 
 def statement_periods(data, quarterly=False):
-    """Newest first for selectors. Keep rolling periods out of annual model inputs."""
+    """Newest first for selectors. Keep rolling periods out of annual model inputs.
+
+    TTM can end before a newest fiscal year that only has revenue, so it takes its place by date.
+    """
     annual = data.get("financials") or []
     quarters = data.get("quarterly_financials") or []
-    ttm = data.get("ttm_statement")
+    ttm = dcf_model.displayed_ttm(data)
     if quarterly:
         return {quarter_label(row): row for row in quarters}
     periods = {}
-    if ttm and ttm.get("fiscal_date") and (not annual or ttm["fiscal_date"] >= (annual[0].get("fiscal_date") or "")):
-        periods[f"TTM ({quarter_label(ttm, short=True)})"] = ttm
+    rolling = (ttm or {}).get("fiscal_date")
+    if rolling and annual and rolling < (reporting_year(data).get("fiscal_date") or ""):
+        rolling = None
     for index, row in enumerate(annual[:3], 1):
+        if rolling and rolling >= (row.get("fiscal_date") or ""):
+            periods[f"TTM ({quarter_label(ttm, short=True)})"], rolling = ttm, None
         label = fiscal(row) if row.get("fiscal_date") else f"FY unavailable ({index})"
         periods[label] = row
+    if rolling:
+        periods[f"TTM ({quarter_label(ttm, short=True)})"] = ttm
     return periods
 
 

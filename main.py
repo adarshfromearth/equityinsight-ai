@@ -33,7 +33,7 @@ st.set_page_config(page_icon=LOGO_PNG, page_title="EquityInsight AI", layout="wi
 from scorecard import fair_value_rule, factor_columns, LABELS, NOTE, scorecard
 from analyzer import classify_valuation, fiscal, VALUATION_THRESHOLD
 from analyzer import blend_lines, build_proactive_signals, build_smart_money_verdict, prepare_snapshot, format_company_title, valid_peer_value, _entry_targets
-from dcf_model import fmt_signed_currency, trend_amounts
+from dcf_model import displayed_ttm, fmt_signed_currency, trend_amounts
 from dcf_model import capex_note, dcf_inputs_line, peer_exclusion_note, screen_peers, WEIGHTING_RULE
 from analyzer import build_dollar_of_sales_breakdown, starter_price, kpi_statuses, build_executive_thesis, sales_margin, core_ratio_values, reporting_year, CASH_NOT_USED
 from analyzer import rival_scorecard, peer_is_winner, peer_snapshot, MULTIPLES, format_peer_ratio
@@ -1854,7 +1854,7 @@ def period_controls(data):
     quarters = data.get("quarterly_financials") or []
     annual = data.get("financials") or []
     mode = st.segmented_control("Reporting period", ["Annual", "Quarterly"],
-                                default="Annual" if annual or data.get("ttm_statement") or not quarters else "Quarterly",
+                                default="Annual" if annual or displayed_ttm(data) or not quarters else "Quarterly",
                                 disabled=not quarters, label_visibility="collapsed",
                                 key=f"period_{data['ticker']}")
     quarterly = mode == "Quarterly"
@@ -1863,7 +1863,7 @@ def period_controls(data):
         latest = quarters[0]
         caption = f"Calendar quarters through {quarter_label(latest)} ({latest['fiscal_date']})"
     elif any(label.startswith("TTM") for label in periods):
-        latest = data["ttm_statement"]
+        latest = displayed_ttm(data)
         caption = f"Completed fiscal years + rolling TTM through {quarter_label(latest)} ({latest['fiscal_date']})"
         if data.get("period_notes"):
             caption += " · " + " · ".join(data["period_notes"])

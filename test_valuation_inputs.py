@@ -1,6 +1,6 @@
 """Offline checks for the inputs behind fair value and the annual ratios: share counts, cash flow, multiples, currencies and fiscal years."""
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pandas as pd
 
@@ -216,6 +216,66 @@ class ReportingYearTests(unittest.TestCase):
                 text = analyzer.business_quality(analyzer.prepare_snapshot(data))[1]
                 self.assertIn("It owes more than it holds in cash", text)
                 self.assertEqual("too low to compare" in text, low)
+
+
+class TrailingPeriodTests(unittest.TestCase):
+    """Yahoo can publish a quarter's revenue weeks before its profit and cash flow."""
+    ENDS = ("2026-10-31", "2026-07-31", "2026-04-30", "2026-01-31", "2025-10-31")
+
+    def quarters(self, partial=True):
+        flows = dict.fromkeys(fetch.ROWS) | dict(net_income=20, operating_income=30, cfo=40, capex=-10, equity=100, debt=50)
+        rows = [dict(flows, fiscal_date=end, revenue=100) for end in self.ENDS]
+        rows[0]["revenue"] = 500
+        if partial:
+            rows[0] = dict(dict.fromkeys(fetch.ROWS), fiscal_date=self.ENDS[0], revenue=500)
+        return rows
+
+    def test_margins_never_mix_periods(self):
+        late = [dict(fiscal_date=self.ENDS[0], revenue=800)]
+        quote = dict(mostRecentQuarter=stamp("2026-11-01"), totalRevenue=800)
+        for direct, info in (([], {}), (late, {}), ([], quote), (late, quote)):
+            with self.subTest(direct=direct, info=info):
+                notes = []
+                row = fetch.aligned_statement(self.quarters(), direct, info, notes)
+                self.assertEqual((row["fiscal_date"], row["revenue"], row["net_income"]), (self.ENDS[1], 400, 80))
+                self.assertAlmostEqual(row["operating_margin_pct"], 30)
+                self.assertIn("2026-1", notes[-1])  # Names the newer, incomplete period.
+
+    def test_complete_results_use_the_newest_period(self):
+        notes = []
+        row = fetch.aligned_statement(self.quarters(False), [], dict(mostRecentQuarter=stamp("2026-11-01")), notes)
+        self.assertEqual((row["fiscal_date"], row["revenue"], row["net_income"]), (self.ENDS[0], 800, 80))
+        self.assertEqual(notes, [])
+
+    def test_a_field_from_another_period_is_left_out(self):
+        rows = self.quarters(False)
+        rows[0]["cfo"] = rows[0]["capex"] = None
+        rows[1]["operating_income"] = None
+        row = fetch.aligned_statement(rows[:4] + [dict(rows[4], operating_income=None)])
+        self.assertIsNone(row["operating_margin_pct"])
+        self.assertIsNone(fetch.aligned_statement([]))
+
+    def test_the_column_sits_by_date_and_models_keep_their_input(self):
+        ticker, rows = Mock(), self.quarters()
+        ticker.get_income_stmt.return_value = ticker.get_cash_flow.return_value = None
+        with patch.object(fetch, "statement_records", side_effect=[rows, []]):
+            history = fetch.resolve_statement_history(ticker, None, None, None, {}, [])
+        self.assertEqual(history["ttm_statement"], fetch.trailing_statement(rows))
+        full = dict(revenue=300, net_income=60, cfo=90, equity=100)
+        annual = [dict(fiscal_date="2026-10-31", revenue=800), dict(full, fiscal_date="2025-10-31")]
+        self.assertEqual(list(analyzer.statement_periods(dict(history, financials=annual))), ["FY 2026", "TTM (Q3 '26)", "FY 2025"])
+        # Once the year is complete, an older rolling period adds nothing.
+        annual[0].update(full)
+        self.assertEqual(list(analyzer.statement_periods(dict(history, financials=annual))), ["FY 2026", "FY 2025"])
+
+    def test_cash_margin_uses_revenue_from_its_own_period(self):
+        rows = self.quarters()
+        data = company(quarterly_financials=rows, ttm_aligned=fetch.aligned_statement(rows), signed_ttm_fcf=120, ttm_fcf=120,
+                       ttm_revenue=800, ttm_period_end=self.ENDS[0], ttm_net_income=80)
+        for end, expected in ((self.ENDS[1], 30), (None, 30), (self.ENDS[4], None)):
+            with self.subTest(end=end):
+                margin = analyzer.canonical_metrics(dict(data, fcf_period_end=end))["fcf_margin"]
+                self.assertIsNone(margin) if expected is None else self.assertAlmostEqual(margin, expected)
 
 
 if __name__ == "__main__":

@@ -160,8 +160,12 @@ def statement_fcf(row):
     return first(number(row.get("reported_fcf")), free_cash_flow(row))
 
 
-def trailing_statement(quarters, direct=(), info=None, notes=None):
-    """Resolve each historical metric independently, without modifying model inputs."""
+def trailing_statement(quarters, direct=(), info=None, notes=None, aligned=False):
+    """Resolve each historical metric independently, without modifying model inputs.
+
+    Fields can then end on different dates, which the notes name. With aligned, a field that
+    does not cover the same 12 months as the statement is left out instead.
+    """
     info = info or {}
     notes = [] if notes is None else notes
     quarters = sorted(quarters, key=lambda q: q["fiscal_date"], reverse=True)
@@ -193,9 +197,10 @@ def trailing_statement(quarters, direct=(), info=None, notes=None):
                 if valid[0][0] != end or any(not 75 <= (a-b).days <= 105
                                               for a, b in zip(dates_used, dates_used[1:])):
                     irregular.append(field.replace("_", " "))
-                value = sum(v for _, v in valid)
-                if field == "diluted_shares":
-                    value /= 4
+                if not (aligned and field.replace("_", " ") in irregular):
+                    value = sum(v for _, v in valid)
+                    if field == "diluted_shares":
+                        value /= 4
         if value is None and field in quote_fields:
             value = number(info.get(quote_fields[field]))
         result[field] = value
@@ -203,10 +208,42 @@ def trailing_statement(quarters, direct=(), info=None, notes=None):
         return None
     if balance and balance["fiscal_date"] != end:
         notes.append("Balance sheet as of " + balance["fiscal_date"])
-    if irregular:
+    if irregular and not aligned:
         notes.append("Latest four available quarters differ from the TTM window for " + ", ".join(irregular))
     derive_statement(result)
     return result
+
+
+def aligned_statement(quarters, direct=(), info=None, notes=None):
+    """The newest trailing 12 months in which sales, profit and cash flow all end together.
+
+    Yahoo can publish a quarter's revenue weeks before its profit and cash flow. Dividing one
+    window's profit by another's revenue gives a false margin, so the column waits for both.
+    """
+    info, notes = info or {}, [] if notes is None else notes
+    quote_date = pd.to_datetime(info.get("mostRecentQuarter"), unit="s", errors="coerce")
+    ends = {row["fiscal_date"] for row in [*quarters, *direct]}
+
+    def near(end):
+        # The quote can name the exact fiscal close where statements use the month end.
+        return pd.notna(quote_date) and abs((quote_date - pd.Timestamp(end)).days) <= 15
+
+    if pd.notna(quote_date) and not any(map(near, ends)):
+        ends.add(quote_date.date().isoformat())
+    best, most = None, -1
+    for end in sorted(ends, reverse=True):
+        found = []
+        quote = dict(info, mostRecentQuarter=pd.Timestamp(end, tz="UTC").timestamp()) if near(end) else {}
+        row = trailing_statement([q for q in quarters if q["fiscal_date"] <= end],
+                                 [r for r in direct if r["fiscal_date"] <= end], quote, found, aligned=True)
+        filled = sum(row[key] is not None for key in ("revenue", "operating_income", "net_income", "cfo")) if row else -1
+        if filled > most:
+            best, most, kept = row, filled, found
+    if best:
+        notes.extend(kept)
+        if best["fiscal_date"] != max(ends):
+            notes.append(f"Newer results to {max(ends)} are incomplete, so TTM ends where sales, profit and cash flow are all available")
+    return best
 
 
 def fallback_trailing_fcf(statement, info, annual):
@@ -239,8 +276,9 @@ def resolve_statement_history(ticker, income, cash, balance, info, issues):
     trailing_cash_frame = safe("Trailing cash flow", lambda: ticker.get_cash_flow(freq="trailing"), None, issues)
     direct = statement_records(trailing_income_frame, trailing_cash_frame, None, quarterly=True, raw=True)
     notes = []
-    ttm = trailing_statement(quarters, direct, info, notes)
-    return dict(quarterly_financials=quarters, ttm_statement=ttm, period_notes=notes)
+    # The models keep reading ttm_statement. Only ttm_aligned is displayed.
+    return dict(quarterly_financials=quarters, ttm_statement=trailing_statement(quarters, direct, info),
+                ttm_aligned=aligned_statement(quarters, direct, info, notes), period_notes=notes)
 
 
 def resolve_cash_flows(data):
