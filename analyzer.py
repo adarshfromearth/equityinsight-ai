@@ -460,6 +460,17 @@ def cash_assessment(data, income, fcf, cfo):
     return "Positive FCF", "Cash remained after capital spending. Data is incomplete for the earnings coverage test."
 
 
+def reporting_year(data):
+    """The newest fiscal year with all three statements, which is the basis of every annual ratio.
+
+    Yahoo adds a column with little more than revenue and EPS once results are announced, weeks
+    before the full report. Without a complete year, the newest one stands.
+    """
+    years = data.get("financials") or []
+    return next((year for year in years if number(year.get("net_income")) is not None and number(year.get("cfo")) is not None
+                 and any(number(year.get(key)) is not None for key in ("equity", "assets"))), next(iter(years), {}))
+
+
 def canonical_metrics(data):
     """Annual statement ratios, trailing ROE and multiples, quarterly YoY growth."""
     if data.get("canonical_metrics") is not None:
@@ -489,12 +500,13 @@ def canonical_metrics(data):
         price = data.get("current_price", info.get("currentPrice"))
     eps = None if data.get("eps_basis") == "Trailing EPS" else data.get("forward_eps", info.get("forwardEps"))
     metrics["forward_pe"] = metrics["Forward P/E"] = forward_pe_multiple(reported, price, eps)
-    for key, value in annual_ratios(row, bank).items():
+    year = reporting_year(data)
+    for key, value in annual_ratios(year, bank).items():
         if row or (bank and key != "Net Margin (%)"):
             metrics[key] = value
         else:
             metrics.setdefault(key, None)
-    if (number(row.get("equity")) or 0) <= 0:
+    if (number(year.get("equity")) or 0) <= 0:
         metrics["ROE (%)"] = metrics["Debt / Equity"] = None
     if bank:
         metrics["EV/EBITDA"] = None
@@ -528,7 +540,7 @@ def canonical_metrics(data):
 
 def build_dollar_of_sales_breakdown(data: dict) -> dict:
     """Allocate one sales dollar using the same annual net margin as the reports."""
-    row = next(iter(data.get("financials") or []), {})
+    row = reporting_year(data)
     revenue = number(row.get("revenue"))
     margin = number(canonical_metrics(data).get("Net Margin (%)"))
     if not revenue or revenue <= 0 or margin is None:
@@ -762,7 +774,7 @@ def build_qualitative_story(data, report):
     margin = canonical_metrics(data).get("Operating Margin (%)")
     evidence = []
     if margin is not None:
-        period = fiscal(latest)
+        period = fiscal(reporting_year(data))
         evidence.append(f"The {period} operating margin was {margin:z.1f}%.")
 
     if margin is not None and len(valid) >= 2:
@@ -1128,11 +1140,11 @@ def generate_hybrid_report(ticker, data, uploaded_pdf_pages=None):
     bull = []
     old_margin = number(oldest.get("operating_margin_pct"))
     if len(financials) >= 2 and None not in (margin, old_margin) and margin > old_margin:
-        bull.append(f"Operating margin rose from {old_margin:z.1f}% to {margin:z.1f}% ({fiscal(oldest)} to {fiscal(latest)}).")
+        bull.append(f"Operating margin rose from {old_margin:z.1f}% to {margin:z.1f}% ({fiscal(oldest)} to {fiscal(reporting_year(data))}).")
     if leverage is not None and 0 <= leverage <= 1:
         bull.append(f"Debt / equity is {leverage:.2f}×, at or below the 1.00× reference.")
     if spread is not None and spread >= 0:
-        bull.append(f"{fiscal(latest)} operating margin is {spread:+.1f} pp versus the annual peer median of {peer_margin:z.1f}%.")
+        bull.append(f"{fiscal(reporting_year(data))} operating margin is {spread:+.1f} pp versus the annual peer median of {peer_margin:z.1f}%.")
     if rsi is not None and rsi <= 30:
         bull.append(f"RSI (14) is {rsi:.1f}, in oversold territory. A rebound still needs confirmation.")
     dcf = number(dcf_result(data))
@@ -1231,7 +1243,7 @@ def _dossier_cases(data, report):
     if margin is not None and len(years) > 1:
         prior = number(years[-1].get("operating_margin_pct"))
         if prior is not None and margin > prior:
-            bull.append(f"Operating margin ({fiscal(years[-1])} to {fiscal(latest)}) rose {margin-prior:.1f} points, leaving more profit per sale to fund product development.")
+            bull.append(f"Operating margin ({fiscal(years[-1])} to {fiscal(reporting_year(data))}) rose {margin-prior:.1f} points, leaving more profit per sale to fund product development.")
     cloud = "Cloud infrastructure" in report["sentiment"].get("strategic_themes", [])
     if len(years) > 1:
         sales, previous = number(latest.get("revenue")), number(years[1].get("revenue"))
@@ -1250,7 +1262,7 @@ def _dossier_cases(data, report):
         bull.append(f"Debt of {debt:.2f} times equity gives management flexibility to finance expansion if demand rises.")
     spread = number(report.get("margin_spread_pp"))
     if spread is not None and spread > 0:
-        bull.append(f"{fiscal(latest)} margins lead annual peers by {spread:.1f} points, providing a cushion against price cuts.")
+        bull.append(f"{fiscal(reporting_year(data))} margins lead annual peers by {spread:.1f} points, providing a cushion against price cuts.")
     growth = historical_fcf_cagr(years)
     if growth is not None and growth > 0:
         bull.append(f"Free cash flow ({fiscal(years[-1])} to {fiscal(latest)}) grew {growth:z.1%} annually, expanding the budget for reinvestment.")
@@ -1770,7 +1782,10 @@ def business_quality(data):
             parts.append(f"reports more profit than {sales}, which one-off gains can cause")
         else:
             size = "a strong" if margin >= 15 else "a solid" if margin >= 5 else "only a thin"
-            parts.append(f"keeps {size} {margin:.1f}% of {sales} as profit")
+            year = reporting_year(data)
+            # An older year stands in until the full report is out, so name it.
+            older = metrics.get("profit_period") == "Annual" and year is not next(iter(data.get("financials") or []), year)
+            parts.append(f"{'kept' if older else 'keeps'} {size} {margin:.1f}% of {sales} as profit" + (f" in {fiscal(year)}" if older else ""))
     if growth is not None:
         change = f"{abs(growth):.1f}%"
         parts.append("has flat revenue" if change == "0.0%" else
@@ -1790,7 +1805,9 @@ def business_quality(data):
         second = (f"Debt is {'low' if leverage < .5 else 'manageable' if leverage <= 1 else 'elevated' if leverage <= 2 else 'heavy'}"
                   f" at {leverage:.1f}x shareholder equity.")
     elif debt is not None and cash is not None:
-        second = "It owes more than it holds in cash, and shareholder equity is too low to compare."
+        equity = number(reporting_year(data).get("equity"))
+        second = "It owes more than it holds in cash" + (
+            ", and shareholder equity is too low to compare." if equity is not None and equity <= 0 else ".")
     else:
         second = ""
     grade = scorecard(data)["factors"]["Quality"]

@@ -1,4 +1,4 @@
-"""Offline checks for the inputs behind fair value: share counts, trailing cash flow, multiples and currencies."""
+"""Offline checks for the inputs behind fair value and the annual ratios: share counts, cash flow, multiples, currencies and fiscal years."""
 import unittest
 from unittest.mock import patch
 
@@ -7,6 +7,7 @@ import pandas as pd
 import analyzer
 import data_fetcher as fetch
 import dcf_model as model
+import main
 
 
 def stamp(day):
@@ -156,6 +157,65 @@ class MissingDcfNoteTests(unittest.TestCase):
         self.assertIsNotNone(raw)
         self.assertIn("one-time cash flow", warning)
         self.assertTrue(threat)
+
+
+class ReportingYearTests(unittest.TestCase):
+    """Yahoo can add a year with only revenue and EPS before the full report is out."""
+    FULL = dict(operating_income=200, equity=500, assets=900, debt=250, true_debt_to_equity=.5)
+
+    def snapshot(self, newest=None, **extra):
+        data = company(comparison_metrics={"ROE (%)": 30}, total_cash=50, **extra)
+        for row in data["financials"]:
+            row.update(self.FULL)
+        if newest is not None:
+            data["financials"].insert(0, dict(fiscal_date="2026-12-31", **newest))
+        return analyzer.prepare_snapshot(data)
+
+    def test_partial_newest_year_falls_back(self):
+        expected = {"Operating Margin": 20, "FCF Margin": 10, "ROE": 30, "Debt / Equity": .5}
+        blank = dict(revenue=None, net_income=None, cfo=None, equity=float("nan"))
+        for newest in (dict(revenue=5000, diluted_eps=9), blank, None):
+            with self.subTest(newest=newest):
+                data = self.snapshot(newest)
+                core = dict(analyzer.core_ratio_values(data))
+                for label, value in expected.items():
+                    self.assertAlmostEqual(core[label], value)
+                with patch.object(main, "st") as ui:
+                    main.quality_card(data)
+                ui.markdown.assert_called_once_with("**Core ratios** · FY 2025")
+                # The sales split must not pair one year's revenue with another year's costs.
+                self.assertAlmostEqual(analyzer.build_dollar_of_sales_breakdown(data)["profit_kept"], .1)
+                named = "kept a solid 10.0% of sales as profit in FY 2025" if newest else "keeps a solid 10.0% of sales as profit"
+                self.assertIn(named, analyzer.business_quality(data)[1])
+
+    def test_complete_newest_year_is_used(self):
+        newest = dict(self.FULL, revenue=1000, net_income=300, cfo=400, capex=-100, equity=-5, true_debt_to_equity=-50)
+        data = self.snapshot(newest)
+        self.assertEqual(analyzer.fiscal(analyzer.reporting_year(data)), "FY 2026")
+        core = dict(analyzer.core_ratio_values(data))
+        self.assertAlmostEqual(core["FCF Margin"], 30)
+        self.assertIsNone(core["Debt / Equity"])  # Negative equity is an answer, not a gap to fill from last year.
+
+    def test_without_a_complete_year_the_newest_stands(self):
+        rows = [dict(fiscal_date="2026-12-31", revenue=10), dict(fiscal_date="2025-12-31", revenue=9)]
+        self.assertIs(analyzer.reporting_year(dict(financials=rows)), rows[0])
+        self.assertEqual(analyzer.reporting_year({}), {})
+
+    def test_the_partial_year_never_moves_fair_value(self):
+        data = self.snapshot(dict(revenue=5000))
+        with patch.object(analyzer, "reporting_year", lambda d: next(iter(d.get("financials") or []), {})):
+            old = self.snapshot(dict(revenue=5000))
+        self.assertEqual(data["headline"]["fair"], old["headline"]["fair"])
+
+    def test_low_equity_message_needs_an_equity_figure(self):
+        for equity, low in ((None, False), (float("nan"), False), (0, True), (-5, True)):
+            with self.subTest(equity=equity):
+                data = company(total_cash=50)
+                for row in data["financials"]:
+                    row.update(self.FULL, equity=equity, true_debt_to_equity=None)
+                text = analyzer.business_quality(analyzer.prepare_snapshot(data))[1]
+                self.assertIn("It owes more than it holds in cash", text)
+                self.assertEqual("too low to compare" in text, low)
 
 
 if __name__ == "__main__":

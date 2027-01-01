@@ -35,7 +35,7 @@ from analyzer import classify_valuation, fiscal, VALUATION_THRESHOLD
 from analyzer import blend_lines, build_proactive_signals, build_smart_money_verdict, prepare_snapshot, format_company_title, valid_peer_value, _entry_targets
 from dcf_model import fmt_signed_currency, trend_amounts
 from dcf_model import capex_note, dcf_inputs_line, peer_exclusion_note, screen_peers, WEIGHTING_RULE
-from analyzer import build_dollar_of_sales_breakdown, starter_price, kpi_statuses, build_executive_thesis, sales_margin, core_ratio_values, CASH_NOT_USED
+from analyzer import build_dollar_of_sales_breakdown, starter_price, kpi_statuses, build_executive_thesis, sales_margin, core_ratio_values, reporting_year, CASH_NOT_USED
 from analyzer import rival_scorecard, peer_is_winner, peer_snapshot, MULTIPLES, format_peer_ratio
 from analyzer import THIN_FALLBACK, statement_periods, quarter_label, SAFETY_LABEL, SAFETY_MATH, SAFETY_HELP, safety_price
 from analyzer import build_top_drivers, recent_activity, disclosures, build_swot_analysis
@@ -1266,7 +1266,7 @@ def quality_card(data):
     st.html(f"""<section class="ownership-summary" aria-label="Business quality">
         <strong class="pillar-title" role="heading" aria-level="3">{escape(headline)}</strong>
         {escape(sentence)}</section>""")
-    core_ratios(data, next(iter(data["financials"]), {}))
+    core_ratios(data, reporting_year(data))
 
 
 def smart_money_card(insider, funds):
@@ -2042,6 +2042,9 @@ def financials(data):
 
 def sales_and_ownership(data, report, analyst, fii_summary):
     sales_card(data)
+    year = reporting_year(data)
+    if year is not next(iter(data["financials"]), year):
+        st.caption(f"Based on {fiscal(year)}, the latest complete annual report.")
     with st.container(key="pillar_ownership", gap="small"):
         stakeholder_moves(data["ticker"], analyst, with_ownership(fii_summary, data))
         holders = len(data["institutions"]) + len(data["funds"])

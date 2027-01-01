@@ -16,7 +16,7 @@ from display_text import signed_percent, reit_note
 from data_fetcher import fund_label, FUND_NOTICE
 from scorecard import fair_value_rule, price_returns, factor_columns, LABELS, NOTE, scorecard
 from analyzer import (blend_lines, classify_valuation, peer_is_winner, report_text, starter_price, format_peer_ratio, sales_margin, fiscal,
-                      fmt_signed_currency, number, held_share)
+                      fmt_signed_currency, number, held_share, reporting_year)
 from dcf_model import fmt_currency, trend_amounts, peer_values, WEIGHTING_RULE
 from fii_tracker import clean_institution_name, holder_action
 
@@ -468,7 +468,7 @@ def pdf(b):
                            ("Forward EPS", starter_price(estimate, currency))], size=10)
 
     def ratios(y):
-        row = next(iter(d["financials"]), {})
+        row = reporting_year(d)
         y = heading(y, "Core ratios & % of revenue breakdown  ·  " + fiscal(row))
         breakdown = [(label, sales_margin(row, number(row.get(key)))) for label, key in [
             ("Cost of revenue", "cost_of_revenue"), ("Research and development", "rd"),
