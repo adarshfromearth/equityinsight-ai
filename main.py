@@ -2333,7 +2333,8 @@ def filing_translation(ticker, result):
     scan = json.dumps([[f["url"] for f in result["filings"]], texts])
     key = (ticker, hashlib.sha256(scan.encode()).hexdigest())
     cache = st.session_state.setdefault("filing_translations", {})
-    if st.button("Translate to plain English", icon=":material/auto_awesome:", type="secondary") and key not in cache:
+    if st.button("Translate to plain English", icon=":material/auto_awesome:", type="secondary") and (
+            cache.get(key, {}).get("source", "fallback") == "fallback"):  # A failed try can be repeated.
         with st.spinner("Translating filing jargon..."):
             cache[key] = translate_10k_changes(ticker, *texts)
     if key not in cache:

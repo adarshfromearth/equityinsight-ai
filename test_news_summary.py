@@ -129,3 +129,20 @@ class FilingTranslationTests(unittest.TestCase):
         card["full_excerpt"] = "New plan"
         main.filing_translation("A", scan)
         self.assertEqual(translate.call_count, 3)
+
+    @patch.object(main, "st")
+    @patch.object(main, "translate_10k_changes")
+    def test_failed_translation_can_be_retried(self, translate, ui):
+        ui.session_state = {}
+        ui.toggle.return_value = False
+        card = dict(full_excerpt="Plan", summary="Original")
+        scan = dict(top_risks=[], top_opportunities=[card], changes=[], filings=[dict(url="a")])
+        failed, done = (dict(source=source, risk_points=[], opportunity_points=[dict(summary=text)])
+                        for source, text in (("fallback", "Excerpt"), ("gemini", "Translation")))
+        translate.side_effect = [failed, done]
+        # Only a click tries again, and a finished translation is never requested twice.
+        for click, text, calls in ((True, "Excerpt", 1), (False, "Excerpt", 1),
+                                   (True, "Translation", 2), (True, "Translation", 2)):
+            ui.button.return_value = click
+            self.assertEqual(main.filing_translation("A", scan)[1][0]["summary"], text)
+            self.assertEqual(translate.call_count, calls)
